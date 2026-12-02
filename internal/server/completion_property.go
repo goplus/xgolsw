@@ -38,7 +38,7 @@ func (ctx *completionContext) collectPropertyNames(named *gotypes.Named) {
 		if ctx.itemSet.notRecommended != nil && ctx.itemSet.notRecommended(m.Definition) {
 			continue
 		}
-		item := m.Definition.completionItem(ctx.itemSet.documentationKind)
+		item := ctx.itemSet.itemForDefinition(m.Definition)
 		item.Kind = PropertyCompletion
 		if !ctx.setCompletionStringValue(&item, m.Name) {
 			continue

@@ -23,43 +23,54 @@ import (
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_completion
 func (s *Server) textDocumentCompletion(params *CompletionParams) (any, error) {
+	list, _, err := s.collectCompletion(params, false)
+	return list.lspResult(), err
+}
+
+// collectCompletion gathers candidates and reports the markup kind for deferred documentation.
+// An empty kind means the reply can use the items as collected.
+func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocumentation bool) (CompletionList, MarkupKind, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)
 	if err != nil {
-		return nil, fmt.Errorf("failed to get file path from document URI %q: %w", params.TextDocument.URI, err)
+		return CompletionList{}, "", fmt.Errorf("failed to get file path from document URI %q: %w", params.TextDocument.URI, err)
 	}
 	proj := s.requestProject()
 	astPkg, _ := proj.ASTPackage()
 	if astPkg == nil {
-		return nil, nil
+		return CompletionList{}, "", nil
 	}
 	astFile := astPkg.Files[filename]
 	if astFile == nil || !astFile.Pos().IsValid() {
-		return nil, nil
+		return CompletionList{}, "", nil
 	}
 
 	pos := PosAt(proj, astFile, params.Position)
 	if !pos.IsValid() {
-		return nil, nil
+		return CompletionList{}, "", nil
 	}
 	typeInfo, _ := expressionTypeInfo(proj)
 	if typeInfo == nil {
-		return nil, nil
+		return CompletionList{}, "", nil
 	}
 
 	sourcePos := pos
 	pos = completionASTPosition(proj, astFile, pos)
 	innermostScope := xgoutil.InnermostScopeAt(proj.Fset, typeInfo, astPkg, pos)
 	if innermostScope == nil {
-		return nil, nil
+		return CompletionList{}, "", nil
 	}
 	clientCapabilities, hasClientCapabilities := s.completionClientCapabilities()
 	documentationKind := Markdown
 	if hasClientCapabilities {
 		documentationKind = preferredMarkupKind(clientCapabilities.CompletionItem.DocumentationFormat)
 	}
+	var deferredKind MarkupKind
+	if allowDeferredDocumentation && supportsCompletionDocumentationResolve(clientCapabilities) {
+		deferredKind = documentationKind
+	}
 	enums, err := enumInfoForProject(proj)
 	if err != nil {
-		return nil, err
+		return CompletionList{}, "", err
 	}
 	display := newTypeDisplay(proj, astFile, pos)
 	display.typeStrings = make(map[gotypes.Type]string)
@@ -81,23 +92,32 @@ func (s *Server) textDocumentCompletion(params *CompletionParams) (any, error) {
 		sourcePos:      sourcePos,
 		innermostScope: innermostScope,
 	}
+	ctx.itemSet.deferDocumentation = deferredKind != ""
 	ctx.itemSet.typeInfo = typeInfo
 	ctx.itemSet.notRecommended = newNotRecommendedDeclarations(proj, s.lookupPkgDoc).hasDefinition
 	ctx.analyze()
 	if err := ctx.collect(); err != nil {
-		return nil, fmt.Errorf("failed to collect completion items: %w", err)
+		return CompletionList{}, "", fmt.Errorf("failed to collect completion items: %w", err)
 	}
 	items := ctx.sortedItems()
 	if hasClientCapabilities {
 		adaptCompletionItemsForClient(clientCapabilities, items)
 	}
-	if ctx.isIncomplete {
-		return CompletionList{
-			IsIncomplete: true,
-			Items:        items,
-		}, nil
+	return CompletionList{
+		IsIncomplete: ctx.isIncomplete,
+		Items:        items,
+	}, deferredKind, nil
+}
+
+// lspResult returns the completion response as an incomplete list, an array, or null.
+func (list CompletionList) lspResult() any {
+	if list.IsIncomplete {
+		return list
 	}
-	return items, nil
+	if list.Items == nil {
+		return nil
+	}
+	return list.Items
 }
 
 // completionKind represents different kinds of completion contexts.
@@ -994,7 +1014,7 @@ func (ctx *completionContext) collectGeneral() error {
 			// A package begins a selector rather than supplying a value or type
 			// itself. Keep each alias independently of expected-type filtering.
 			doc, _ := ctx.lookupPkgDoc(name.Imported().Path())
-			ctx.itemSet.add(definitionForPkg(name, doc).completionItem(ctx.itemSet.documentationKind))
+			ctx.itemSet.add(ctx.itemSet.itemForDefinition(definitionForPkg(name, doc)))
 		}
 	}
 	// Package aliases resolve after named imports but before lookup packages.
@@ -1728,6 +1748,7 @@ type completionItemSet struct {
 	items                       []CompletionItem
 	seenDefinitions             map[string]struct{}
 	documentationKind           MarkupKind
+	deferDocumentation          bool
 	display                     *typeDisplay
 	supportedKinds              map[CompletionItemKind]struct{}
 	isCompatibleWithCallResults func(results *gotypes.Tuple) bool
@@ -1863,6 +1884,11 @@ func (s *completionItemSet) add(items ...CompletionItem) {
 	}
 }
 
+// itemForDefinition builds a symbol candidate using the list's documentation mode.
+func (s *completionItemSet) itemForDefinition(def symbolDefinition) CompletionItem {
+	return def.completionItem(s.documentationKind, s.deferDocumentation)
+}
+
 // addDefinitions adds symbol definitions to the set.
 func (s *completionItemSet) addDefinitions(defs ...symbolDefinition) {
 	for _, def := range defs {
@@ -1938,7 +1964,7 @@ func (s *completionItemSet) addDefinitions(defs ...symbolDefinition) {
 		s.seenDefinitions[definitionKey] = struct{}{}
 
 		def.renderOverview(s.display)
-		s.add(def.completionItem(s.documentationKind))
+		s.add(s.itemForDefinition(def))
 	}
 }
 

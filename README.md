@@ -64,6 +64,7 @@ previously obtained method references. Other instances in the same WASM runtime 
 | **Code Intelligence** |||
 || [`textDocument/hover`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_hover) | Shows types and documentation at cursor position. |
 || [`textDocument/completion`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_completion) | Generates context-aware code suggestions. |
+|| [`completionItem/resolve`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#completionItem_resolve) | Loads documentation for a completion item on demand. |
 || [`textDocument/signatureHelp`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_signatureHelp) | Shows function/method signature information. |
 | **Symbols & Navigation** |||
 || [`textDocument/declaration`](https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_declaration) | Finds symbol declarations. |
@@ -90,6 +91,11 @@ previously obtained method references. Other instances in the same WASM runtime 
 
 *Note: This table lists implemented message handlers. Clients should use the `initialize` response to determine which
 capabilities are advertised for their client capabilities.*
+
+XGoLSW defers symbol documentation only when the client includes `documentation` in
+`textDocument.completion.completionItem.resolveSupport.properties`. For `completionItem/resolve`, send the item back to
+the same server instance with its `data` intact. The server retains references for recent results and returns items with
+expired references unchanged.
 
 ## Declaration directives
 

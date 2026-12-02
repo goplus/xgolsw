@@ -408,6 +408,48 @@ println x
 		assert.Contains(t, wireErr2.Message, "Request cancelled")
 	})
 
+	t.Run("ReuseIDDuringReply", func(t *testing.T) {
+		synctest.Test(t, func(t *testing.T) {
+			s := newTestServer(t, nil)
+			t.Cleanup(s.Close)
+			id := jsonrpc2.NewStringID("reused")
+			next, err := jsonrpc2.NewCall(id, "shutdown", nil)
+			require.NoError(t, err)
+			scheduler := newBlockingScheduler()
+			release := sync.OnceFunc(func() { close(scheduler.release) })
+			t.Cleanup(release)
+			replier := newReentrantResponseReplier(id, func() error {
+				s.scheduler = scheduler
+				return s.HandleMessage(next)
+			})
+			s.replier = replier
+
+			first, err := jsonrpc2.NewCall(id, "initialize", InitializeParams{})
+			require.NoError(t, err)
+			require.NoError(t, s.HandleMessage(first))
+			firstReply := replier.waitForResponse(id, time.Second)
+			require.NotNil(t, firstReply)
+			require.NoError(t, firstReply.Err())
+			synctest.Wait()
+			require.NoError(t, replier.Err())
+
+			cancel, err := jsonrpc2.NewNotification("$/cancelRequest", CancelParams{ID: "reused"})
+			require.NoError(t, err)
+			require.NoError(t, s.HandleMessage(cancel))
+			release()
+			synctest.Wait()
+
+			var replies []*jsonrpc2.Response
+			for _, message := range replier.getMessages() {
+				if reply, ok := message.(*jsonrpc2.Response); ok && reply.ID() == id {
+					replies = append(replies, reply)
+				}
+			}
+			require.Len(t, replies, 2)
+			assert.ErrorIs(t, replies[1].Err(), requestCancelled)
+		})
+	})
+
 	t.Run("CancelRequestWithInvalidID", func(t *testing.T) {
 		files := map[string][]byte{
 			"main.xgo": []byte(`var x = 100`),
@@ -433,6 +475,38 @@ println x
 	})
 }
 
+func TestServerRunForCallWithReplyHooksEncodingFailure(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		s := newTestServer(t, nil)
+		t.Cleanup(s.Close)
+		replier := newMockReplier()
+		s.replier = replier
+		call, err := jsonrpc2.NewCall(jsonrpc2.NewStringID("encode-failure"), "test/encoding", nil)
+		require.NoError(t, err)
+
+		var beforeReply []error
+		var afterReply []error
+		s.runForCallWithReplyHooks(call, func() (any, error) {
+			return func() {}, nil
+		}, func(err error) {
+			beforeReply = append(beforeReply, err)
+		}, func(err error) {
+			afterReply = append(afterReply, err)
+		})
+
+		reply := replier.waitForResponse(call.ID(), time.Second)
+		require.NotNil(t, reply)
+		synctest.Wait()
+		var encodingErr *json.UnsupportedTypeError
+		require.ErrorAs(t, reply.Err(), &encodingErr)
+		require.Len(t, beforeReply, 1)
+		assert.ErrorIs(t, beforeReply[0], encodingErr)
+		assert.Empty(t, afterReply)
+		_, active := s.cancelCauseFuncs.Load(call.ID())
+		assert.False(t, active)
+	})
+}
+
 func TestServerClose(t *testing.T) {
 	for _, stage := range []string{"BeforeScheduling", "DuringScheduling", "DuringSchedulingSleep", "DuringAnalysis"} {
 		t.Run(stage, func(t *testing.T) {
@@ -453,14 +527,14 @@ func TestServerClose(t *testing.T) {
 				}
 				var ran bool
 				completed := make(chan error, 1)
-				s.runForCallWithReplyHook(call, func() (any, error) {
+				s.runForCallWithReplyHooks(call, func() (any, error) {
 					ran = true
 					if stage == "DuringAnalysis" {
 						close(entered)
 						<-resume
 					}
 					return nil, nil
-				}, func(err error) { completed <- err })
+				}, func(err error) { completed <- err }, nil)
 				switch stage {
 				case "DuringSchedulingSleep":
 					synctest.Wait()

@@ -36,6 +36,7 @@ func serverCapabilities(params *InitializeParams) ServerCapabilities {
 		},
 		CompletionProvider: &protocol.CompletionOptions{
 			TriggerCharacters: []string{"."},
+			ResolveProvider:   supportsCompletionDocumentationResolve(textDocument.Completion),
 		},
 		HoverProvider: &protocol.Or_ServerCapabilities_hoverProvider{Value: true},
 		SignatureHelpProvider: &protocol.SignatureHelpOptions{
@@ -79,6 +80,12 @@ func serverCapabilities(params *InitializeParams) ServerCapabilities {
 		capabilities.SemanticTokensProvider = provider
 	}
 	return capabilities
+}
+
+// supportsCompletionDocumentationResolve reports whether the client opted into resolving completion documentation.
+func supportsCompletionDocumentationResolve(capabilities CompletionClientCapabilities) bool {
+	support := capabilities.CompletionItem.ResolveSupport
+	return support != nil && slices.Contains(support.Properties, "documentation")
 }
 
 // semanticTokensServerCapabilities returns semantic token options supported by
