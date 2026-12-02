@@ -594,6 +594,8 @@ var (
 	requestCancelled = jsonrpc2.NewError(int64(RequestCancelled), "Request cancelled")
 )
 
+// cancelRequest signals cancellation to the pending request with the given ID.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification/#cancelRequest
 func (s *Server) cancelRequest(params *CancelParams) error {
 	if params == nil {

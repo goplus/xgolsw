@@ -19,6 +19,8 @@ import (
 	xerrors "github.com/qiniu/x/errors"
 )
 
+// textDocumentFormatting returns an edit to replace the whole document when formatting changes its source.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#textDocument_formatting
 func (s *Server) textDocumentFormatting(params *DocumentFormattingParams) ([]TextEdit, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

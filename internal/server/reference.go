@@ -8,6 +8,9 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentReferences finds references to the symbol at the requested position and includes its declaration
+// when requested.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_references
 func (s *Server) textDocumentReferences(params *ReferenceParams) ([]Location, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

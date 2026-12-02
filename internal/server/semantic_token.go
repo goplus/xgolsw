@@ -85,6 +85,8 @@ func semanticTokenLegendStrings[T ~string](legend []T) []string {
 	return values
 }
 
+// textDocumentSemanticTokensFull returns semantic tokens for the entire requested document.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_semanticTokens
 func (s *Server) textDocumentSemanticTokensFull(params *SemanticTokensParams) (*SemanticTokens, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

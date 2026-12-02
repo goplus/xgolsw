@@ -16,6 +16,9 @@ import (
 
 const autoclosureParamDocumentation = "Deferred expression. The callee controls when and how often it is evaluated."
 
+// textDocumentSignatureHelp returns callable signatures and active parameter information for the requested
+// position.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_signatureHelp
 func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*SignatureHelp, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

@@ -11,6 +11,8 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentDocumentLink returns links from the requested document to symbols and resources.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#textDocument_documentLink
 func (s *Server) textDocumentDocumentLink(params *DocumentLinkParams) ([]DocumentLink, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)
