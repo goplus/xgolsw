@@ -12,6 +12,8 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentInlayHint returns inlay hints for call arguments in the requested range.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_inlayHint
 func (s *Server) textDocumentInlayHint(params *InlayHintParams) ([]InlayHint, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

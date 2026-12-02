@@ -226,6 +226,8 @@ func diagnosticRange(proj *xgo.Project, pos, end token.Pos) (Range, bool) {
 	}, true
 }
 
+// textDocumentDiagnostic returns a full diagnostic report for the requested document.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#textDocument_diagnostic
 func (s *Server) textDocumentDiagnostic(params *DocumentDiagnosticParams) (*DocumentDiagnosticReport, error) {
 	path, err := s.fromDocumentURI(params.TextDocument.URI)
@@ -245,6 +247,8 @@ func (s *Server) textDocumentDiagnostic(params *DocumentDiagnosticParams) (*Docu
 	}}, nil
 }
 
+// workspaceDiagnostic returns the workspace diagnostics grouped by document.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#workspace_diagnostic
 func (s *Server) workspaceDiagnostic(params *WorkspaceDiagnosticParams) (*WorkspaceDiagnosticReport, error) {
 	result, err := s.diagnosticsAt(s.requestProject())

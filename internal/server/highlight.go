@@ -6,6 +6,9 @@ import (
 	"github.com/goplus/xgolsw/xgo/types"
 )
 
+// textDocumentDocumentHighlight highlights occurrences of the symbol at the requested position in the same
+// document.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_documentHighlight
 func (s *Server) textDocumentDocumentHighlight(params *DocumentHighlightParams) (*[]DocumentHighlight, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

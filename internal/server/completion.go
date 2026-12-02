@@ -19,6 +19,8 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentCompletion returns completion candidates with inline documentation.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_completion
 func (s *Server) textDocumentCompletion(params *CompletionParams) (any, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

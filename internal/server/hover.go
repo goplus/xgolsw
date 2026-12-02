@@ -11,6 +11,8 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentHover returns type information, documentation, or a resource preview at the requested position.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#textDocument_hover
 func (s *Server) textDocumentHover(params *HoverParams) (*Hover, error) {
 	markupKind := Markdown

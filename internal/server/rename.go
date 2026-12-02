@@ -20,6 +20,8 @@ import (
 	xerrors "github.com/qiniu/x/errors"
 )
 
+// textDocumentPrepareRename returns the source range that can be renamed at the requested position.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_prepareRename
 func (s *Server) textDocumentPrepareRename(params *PrepareRenameParams) (*Range, error) {
 	proj := s.requestProject()
@@ -58,6 +60,8 @@ func (s *Server) textDocumentPrepareRename(params *PrepareRenameParams) (*Range,
 	return new(RangeForNode(proj, ident)), nil
 }
 
+// textDocumentRename validates a symbol rename and returns the workspace edits to apply it.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_rename
 func (s *Server) textDocumentRename(params *RenameParams) (*WorkspaceEdit, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)

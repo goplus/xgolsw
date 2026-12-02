@@ -23,9 +23,13 @@ import (
 
 // -----------------------------------------------------------------------------
 
+// DocumentURI identifies a text document by URI.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#documentUri
 type DocumentURI string
 
+// URI represents a uniform resource identifier in an LSP message.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#uri
 type URI string
 
@@ -94,6 +98,9 @@ type BaseSymbolInformation struct {
 	ContainerName string `json:"containerName,omitempty"`
 }
 
+// CallHierarchyClientCapabilities reports whether the client supports dynamic registration for call hierarchy
+// requests.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#callHierarchyClientCapabilities
@@ -210,6 +217,8 @@ type CallHierarchyRegistrationOptions struct {
 	StaticRegistrationOptions
 }
 
+// CancelParams identifies the request targeted by a cancellation notification.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#cancelParams
 type CancelParams struct {
 	// The request id to cancel.
@@ -238,6 +247,8 @@ type ChangeAnnotation struct {
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#changeAnnotationIdentifier
 type (
 	ChangeAnnotationIdentifier = string // (alias)
+	// ChangeAnnotationsSupportOptions reports whether the client groups change annotations with the same label.
+	//
 	// @since 3.18.0
 	//
 	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#changeAnnotationsSupportOptions
@@ -271,6 +282,8 @@ type ClientCapabilities struct {
 	Experimental interface{} `json:"experimental,omitempty"`
 }
 
+// ClientCodeActionKindOptions lists the code action kinds the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCodeActionKindOptions
@@ -282,6 +295,8 @@ type ClientCodeActionKindOptions struct {
 	ValueSet []CodeActionKind `json:"valueSet"`
 }
 
+// ClientCodeActionLiteralOptions describes the code action kinds the client supports as structured actions.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCodeActionLiteralOptions
@@ -291,6 +306,8 @@ type ClientCodeActionLiteralOptions struct {
 	CodeActionKind ClientCodeActionKindOptions `json:"codeActionKind"`
 }
 
+// ClientCodeActionResolveOptions lists the code action properties the server may fill in during resolution.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCodeActionResolveOptions
@@ -299,6 +316,8 @@ type ClientCodeActionResolveOptions struct {
 	Properties []string `json:"properties"`
 }
 
+// ClientCodeLensResolveOptions lists the code lens properties the server may fill in during resolution.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCodeLensResolveOptions
@@ -307,6 +326,9 @@ type ClientCodeLensResolveOptions struct {
 	Properties []string `json:"properties"`
 }
 
+// ClientCompletionItemInsertTextModeOptions lists the insertion text modes the client supports for completion
+// items.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCompletionItemInsertTextModeOptions
@@ -314,6 +336,8 @@ type ClientCompletionItemInsertTextModeOptions struct {
 	ValueSet []InsertTextMode `json:"valueSet"`
 }
 
+// ClientCompletionItemOptions describes the features the client supports on individual completion items.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCompletionItemOptions
@@ -365,6 +389,8 @@ type ClientCompletionItemOptions struct {
 	LabelDetailsSupport bool `json:"labelDetailsSupport,omitempty"`
 }
 
+// ClientCompletionItemOptionsKind lists the completion item kinds the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCompletionItemOptionsKind
@@ -380,6 +406,9 @@ type ClientCompletionItemOptionsKind struct {
 	ValueSet []CompletionItemKind `json:"valueSet,omitempty"`
 }
 
+// ClientCompletionItemResolveOptions lists the completion item properties the server may fill in during
+// resolution.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientCompletionItemResolveOptions
@@ -388,6 +417,8 @@ type ClientCompletionItemResolveOptions struct {
 	Properties []string `json:"properties"`
 }
 
+// ClientDiagnosticsTagOptions lists the diagnostic tags the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientDiagnosticsTagOptions
@@ -396,6 +427,8 @@ type ClientDiagnosticsTagOptions struct {
 	ValueSet []DiagnosticTag `json:"valueSet"`
 }
 
+// ClientFoldingRangeKindOptions lists the folding range kinds the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientFoldingRangeKindOptions
@@ -407,6 +440,8 @@ type ClientFoldingRangeKindOptions struct {
 	ValueSet []FoldingRangeKind `json:"valueSet,omitempty"`
 }
 
+// ClientFoldingRangeOptions reports whether the client supports custom text for a collapsed range.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientFoldingRangeOptions
@@ -431,6 +466,8 @@ type ClientInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// ClientInlayHintResolveOptions lists the inlay hint properties the server may fill in during resolution.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientInlayHintResolveOptions
@@ -439,6 +476,9 @@ type ClientInlayHintResolveOptions struct {
 	Properties []string `json:"properties"`
 }
 
+// ClientSemanticTokensRequestFullDelta reports whether the client accepts delta updates to full-document
+// semantic tokens.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSemanticTokensRequestFullDelta
@@ -448,6 +488,9 @@ type ClientSemanticTokensRequestFullDelta struct {
 	Delta bool `json:"delta,omitempty"`
 }
 
+// ClientSemanticTokensRequestOptions specifies whether the client requests semantic tokens for document ranges
+// or entire documents.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSemanticTokensRequestOptions
@@ -460,6 +503,9 @@ type ClientSemanticTokensRequestOptions struct {
 	Full *Or_ClientSemanticTokensRequestOptions_full `json:"full,omitempty"`
 }
 
+// ClientShowMessageActionItemOptions reports whether the client supports additional fields on message action
+// items.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientShowMessageActionItemOptions
@@ -470,6 +516,9 @@ type ClientShowMessageActionItemOptions struct {
 	AdditionalPropertiesSupport bool `json:"additionalPropertiesSupport,omitempty"`
 }
 
+// ClientSignatureInformationOptions describes supported documentation formats and parameter information for
+// signature help.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSignatureInformationOptions
@@ -493,6 +542,9 @@ type ClientSignatureInformationOptions struct {
 	NoActiveParameterSupport bool `json:"noActiveParameterSupport,omitempty"`
 }
 
+// ClientSignatureParameterInformationOptions reports whether a parameter label can use offsets into its
+// signature.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSignatureParameterInformationOptions
@@ -504,6 +556,8 @@ type ClientSignatureParameterInformationOptions struct {
 	LabelOffsetSupport bool `json:"labelOffsetSupport,omitempty"`
 }
 
+// ClientSymbolKindOptions lists the symbol kinds the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSymbolKindOptions
@@ -519,6 +573,8 @@ type ClientSymbolKindOptions struct {
 	ValueSet []SymbolKind `json:"valueSet,omitempty"`
 }
 
+// ClientSymbolResolveOptions lists the workspace symbol properties the server may fill in during resolution.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSymbolResolveOptions
@@ -528,6 +584,8 @@ type ClientSymbolResolveOptions struct {
 	Properties []string `json:"properties"`
 }
 
+// ClientSymbolTagOptions lists the symbol tags the client recognizes.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#clientSymbolTagOptions
@@ -820,6 +878,8 @@ type CodeLensRegistrationOptions struct {
 	CodeLensOptions
 }
 
+// CodeLensWorkspaceClientCapabilities reports whether the server can ask the client to refresh code lenses.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#codeLensWorkspaceClientCapabilities
@@ -858,6 +918,8 @@ type ColorInformation struct {
 	Color Color `json:"color"`
 }
 
+// ColorPresentation names a textual representation of a color and can provide edits to insert it.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#colorPresentation
 type ColorPresentation struct {
 	// The label of this color presentation. It will be shown on the color
@@ -1130,6 +1192,8 @@ type CompletionItemLabelDetails struct {
 // @since 3.15.0
 type CompletionItemTag uint32
 
+// CompletionItemTagOptions lists the tags the client recognizes on completion items.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#completionItemTagOptions
@@ -1240,6 +1304,8 @@ type CompletionRegistrationOptions struct {
 // How a completion was triggered
 type CompletionTriggerKind uint32
 
+// ConfigurationItem identifies the configuration to read by section and optional scope URI.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#configurationItem
 type ConfigurationItem struct {
 	// The scope to get the configuration section for.
@@ -1294,6 +1360,9 @@ type CreateFilesParams struct {
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declaration
 type (
 	Declaration = []Location // (alias)
+	// DeclarationClientCapabilities reports support for dynamic registration and location links for declaration
+	// requests.
+	//
 	// @since 3.14.0
 	//
 	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declarationClientCapabilities
@@ -1318,12 +1387,16 @@ type (
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declarationLink
 type (
 	DeclarationLink = LocationLink // (alias)
+	// DeclarationOptions advertises support for declaration requests and their progress reporting.
+	//
 	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declarationOptions
 	DeclarationOptions struct {
 		WorkDoneProgressOptions
 	}
 )
 
+// DeclarationParams identifies the document position at which to find a symbol declaration.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declarationParams
 type DeclarationParams struct {
 	TextDocumentPositionParams
@@ -1331,6 +1404,9 @@ type DeclarationParams struct {
 	PartialResultParams
 }
 
+// DeclarationRegistrationOptions selects the documents covered by a declaration request registration and
+// provides its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#declarationRegistrationOptions
 type DeclarationRegistrationOptions struct {
 	DeclarationOptions
@@ -1579,6 +1655,9 @@ type DiagnosticsCapabilities struct {
 	DataSupport bool `json:"dataSupport,omitempty"`
 }
 
+// DidChangeConfigurationClientCapabilities reports whether the client supports dynamic registration for
+// configuration changes.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#didChangeConfigurationClientCapabilities
 type DidChangeConfigurationClientCapabilities struct {
 	// Did change configuration notification supports dynamic registration.
@@ -1593,6 +1672,8 @@ type DidChangeConfigurationParams struct {
 	Settings interface{} `json:"settings"`
 }
 
+// DidChangeConfigurationRegistrationOptions selects the configuration section or sections to watch for changes.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#didChangeConfigurationRegistrationOptions
 type DidChangeConfigurationRegistrationOptions struct {
 	Section *OrPSection_workspace_didChangeConfiguration `json:"section,omitempty"`
@@ -1649,6 +1730,9 @@ type DidChangeTextDocumentParams struct {
 	ContentChanges []TextDocumentContentChangeEvent `json:"contentChanges"`
 }
 
+// DidChangeWatchedFilesClientCapabilities reports support for dynamic file watcher registration and relative
+// glob patterns.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#didChangeWatchedFilesClientCapabilities
 type DidChangeWatchedFilesClientCapabilities struct {
 	// Did change watched files notification supports dynamic registration. Please note
@@ -1749,6 +1833,9 @@ type DidSaveTextDocumentParams struct {
 	Text *string `json:"text,omitempty"`
 }
 
+// DocumentColorClientCapabilities reports whether the client supports dynamic registration for document color
+// requests.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#documentColorClientCapabilities
 type DocumentColorClientCapabilities struct {
 	// Whether implementation supports dynamic registration. If this is set to `true`
@@ -1757,6 +1844,8 @@ type DocumentColorClientCapabilities struct {
 	DynamicRegistration bool `json:"dynamicRegistration,omitempty"`
 }
 
+// DocumentColorOptions advertises support for document color requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#documentColorOptions
 type DocumentColorOptions struct {
 	WorkDoneProgressOptions
@@ -1772,6 +1861,9 @@ type DocumentColorParams struct {
 	PartialResultParams
 }
 
+// DocumentColorRegistrationOptions selects the documents covered by a document color registration and provides
+// its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#documentColorRegistrationOptions
 type DocumentColorRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -2224,6 +2316,8 @@ type ExecuteCommandRegistrationOptions struct {
 	ExecuteCommandOptions
 }
 
+// ExecutionSummary records a notebook cell's execution order and outcome.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#executionSummary
 type ExecutionSummary struct {
 	// A strict monotonically increasing value
@@ -2389,6 +2483,8 @@ type FileRename struct {
 	NewURI string `json:"newUri"`
 }
 
+// FileSystemWatcher selects file changes to watch by glob pattern and event kind.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#fileSystemWatcher
 type FileSystemWatcher struct {
 	// The glob pattern to watch. See {@link GlobPattern glob pattern} for more detail.
@@ -2428,6 +2524,9 @@ type FoldingRange struct {
 	CollapsedText string `json:"collapsedText,omitempty"`
 }
 
+// FoldingRangeClientCapabilities reports the client's supported folding range kinds, limits, and range
+// granularity.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#foldingRangeClientCapabilities
 type FoldingRangeClientCapabilities struct {
 	// Whether implementation supports dynamic registration for folding range
@@ -2456,6 +2555,8 @@ type FoldingRangeClientCapabilities struct {
 // A set of predefined range kinds.
 type FoldingRangeKind string
 
+// FoldingRangeOptions advertises support for folding range requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#foldingRangeOptions
 type FoldingRangeOptions struct {
 	WorkDoneProgressOptions
@@ -2471,6 +2572,9 @@ type FoldingRangeParams struct {
 	PartialResultParams
 }
 
+// FoldingRangeRegistrationOptions selects the documents covered by a folding range registration and provides
+// its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#foldingRangeRegistrationOptions
 type FoldingRangeRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -2597,6 +2701,8 @@ type (
 	}
 )
 
+// HoverClientCapabilities reports supported hover formats and dynamic registration support.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#hoverClientCapabilities
 type HoverClientCapabilities struct {
 	// Whether hover supports dynamic registration.
@@ -2629,6 +2735,9 @@ type HoverRegistrationOptions struct {
 	HoverOptions
 }
 
+// ImplementationClientCapabilities reports support for dynamic registration and location links for
+// implementation requests.
+//
 // @since 3.6.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#implementationClientCapabilities
@@ -2643,11 +2752,15 @@ type ImplementationClientCapabilities struct {
 	LinkSupport bool `json:"linkSupport,omitempty"`
 }
 
+// ImplementationOptions advertises support for implementation requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#implementationOptions
 type ImplementationOptions struct {
 	WorkDoneProgressOptions
 }
 
+// ImplementationParams identifies the document position at which to look up implementations.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#implementationParams
 type ImplementationParams struct {
 	TextDocumentPositionParams
@@ -2655,6 +2768,9 @@ type ImplementationParams struct {
 	PartialResultParams
 }
 
+// ImplementationRegistrationOptions selects the documents covered by an implementation request registration and
+// provides its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#implementationRegistrationOptions
 type ImplementationRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -2674,6 +2790,8 @@ type InitializeError struct {
 	Retry bool `json:"retry"`
 }
 
+// InitializeParams describes the client and workspace when starting a language server session.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#initializeParams
 type InitializeParams struct {
 	XInitializeParams
@@ -2692,6 +2810,8 @@ type InitializeResult struct {
 	ServerInfo *ServerInfo `json:"serverInfo,omitempty"`
 }
 
+// InitializedParams is the empty payload sent by the client after receiving the initialize result.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#initializedParams
 type InitializedParams struct{}
 
@@ -2959,6 +3079,8 @@ type (
 	}
 )
 
+// InlineValueContext identifies the stack frame and source location where execution paused.
+//
 // @since 3.17.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#inlineValueContext
@@ -3126,17 +3248,24 @@ type LinkedEditingRangeClientCapabilities struct {
 	DynamicRegistration bool `json:"dynamicRegistration,omitempty"`
 }
 
+// LinkedEditingRangeOptions advertises support for linked editing requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#linkedEditingRangeOptions
 type LinkedEditingRangeOptions struct {
 	WorkDoneProgressOptions
 }
 
+// LinkedEditingRangeParams identifies the document position at which to find linked editing ranges.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#linkedEditingRangeParams
 type LinkedEditingRangeParams struct {
 	TextDocumentPositionParams
 	WorkDoneProgressParams
 }
 
+// LinkedEditingRangeRegistrationOptions selects the documents covered by a linked editing registration and
+// provides its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#linkedEditingRangeRegistrationOptions
 type LinkedEditingRangeRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -3211,6 +3340,8 @@ type LogMessageParams struct {
 	Message string `json:"message"`
 }
 
+// LogTraceParams carries a trace message and optional verbose text from the server.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#logTraceParams
 type LogTraceParams struct {
 	Message string `json:"message"`
@@ -3300,6 +3431,8 @@ type MarkupContent struct {
 // are reserved for internal usage.
 type MarkupKind string
 
+// MessageActionItem labels an action the client can offer in a show message request.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#messageActionItem
 type MessageActionItem struct {
 	// A short title like 'Retry', 'Open Log' etc.
@@ -3343,11 +3476,15 @@ type MonikerClientCapabilities struct {
 // @since 3.16.0
 type MonikerKind string
 
+// MonikerOptions advertises support for moniker requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#monikerOptions
 type MonikerOptions struct {
 	WorkDoneProgressOptions
 }
 
+// MonikerParams identifies the document position at which to look up a symbol's monikers.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#monikerParams
 type MonikerParams struct {
 	TextDocumentPositionParams
@@ -3355,6 +3492,9 @@ type MonikerParams struct {
 	PartialResultParams
 }
 
+// MonikerRegistrationOptions selects the documents covered by a moniker request registration and provides its
+// options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#monikerRegistrationOptions
 type MonikerRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -3405,6 +3545,8 @@ type NotebookCellArrayChange struct {
 // @since 3.17.0
 type NotebookCellKind uint32
 
+// NotebookCellLanguage selects notebook cells by their language identifier.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#notebookCellLanguage
@@ -3571,6 +3713,8 @@ type NotebookDocumentFilterScheme struct {
 	Pattern *GlobPattern `json:"pattern,omitempty"`
 }
 
+// NotebookDocumentFilterWithCells selects notebook cells by language with an optional notebook constraint.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#notebookDocumentFilterWithCells
@@ -3583,6 +3727,8 @@ type NotebookDocumentFilterWithCells struct {
 	Cells []NotebookCellLanguage `json:"cells"`
 }
 
+// NotebookDocumentFilterWithNotebook selects notebooks and optionally filters their cells by language.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#notebookDocumentFilterWithNotebook
@@ -4011,6 +4157,8 @@ type ParamConfiguration struct {
 	Items []ConfigurationItem `json:"items"`
 }
 
+// ParamInitialize carries the same initialize request fields as [InitializeParams].
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#initializeParams
 type ParamInitialize struct {
 	XInitializeParams
@@ -4040,6 +4188,8 @@ type ParameterInformation struct {
 	Documentation string `json:"documentation,omitempty"`
 }
 
+// PartialResultParams carries an optional token for streaming partial results to the client.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#partialResultParams
 type PartialResultParams struct {
 	// An optional token that a server can use to report partial results (e.g. streaming) to
@@ -4112,6 +4262,9 @@ type (
 // @since 3.17.0
 type PositionEncodingKind string
 
+// PrepareRenameDefaultBehavior indicates whether the client should use its default behavior to prepare a
+// rename.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#prepareRenameDefaultBehavior
@@ -4119,12 +4272,16 @@ type PrepareRenameDefaultBehavior struct {
 	DefaultBehavior bool `json:"defaultBehavior"`
 }
 
+// PrepareRenameParams identifies the document position to check before a rename.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#prepareRenameParams
 type PrepareRenameParams struct {
 	TextDocumentPositionParams
 	WorkDoneProgressParams
 }
 
+// PrepareRenamePlaceholder supplies a rename range and the initial text for the rename input.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#prepareRenamePlaceholder
@@ -4133,8 +4290,10 @@ type PrepareRenamePlaceholder struct {
 	Placeholder string `json:"placeholder"`
 }
 
-// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#prepareRenameResult
 type (
+	// PrepareRenameResult provides the editable range and placeholder for a prepared rename.
+	//
+	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#prepareRenameResult
 	PrepareRenameResult           = PrepareRenamePlaceholder // (alias)
 	PrepareSupportDefaultBehavior uint32
 )
@@ -4165,6 +4324,8 @@ type PreviousResultId struct {
 	Value string `json:"value"`
 }
 
+// ProgressParams carries progress data for a stream identified by its token.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#progressParams
 type ProgressParams struct {
 	// The progress token provided by the client or server.
@@ -4173,8 +4334,10 @@ type ProgressParams struct {
 	Value interface{} `json:"value"`
 }
 
-// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#progressToken
 type (
+	// ProgressToken identifies a progress stream by an integer or string.
+	//
+	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#progressToken
 	ProgressToken = interface{} // (alias)
 	// The publish diagnostic client capabilities.
 	//
@@ -4280,13 +4443,17 @@ type Registration struct {
 	RegisterOptions interface{} `json:"registerOptions,omitempty"`
 }
 
+// RegistrationParams lists capabilities the server asks the client to register dynamically.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#registrationParams
 type RegistrationParams struct {
 	Registrations []Registration `json:"registrations"`
 }
 
-// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#regularExpressionEngineKind
 type (
+	// RegularExpressionEngineKind names a regular expression engine supported by the client.
+	//
+	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#regularExpressionEngineKind
 	RegularExpressionEngineKind = string // (alias)
 	// Client capabilities specific to regular expressions.
 	//
@@ -4350,6 +4517,9 @@ type RelativePattern struct {
 	Pattern Pattern `json:"pattern"`
 }
 
+// RenameClientCapabilities reports client support for dynamic registration, rename preparation, and change
+// annotations.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#renameClientCapabilities
 type RenameClientCapabilities struct {
 	// Whether rename supports dynamic registration.
@@ -4492,6 +4662,9 @@ type SelectionRange struct {
 	Parent *SelectionRange `json:"parent,omitempty"`
 }
 
+// SelectionRangeClientCapabilities reports whether the client supports dynamic registration for selection range
+// requests.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#selectionRangeClientCapabilities
 type SelectionRangeClientCapabilities struct {
 	// Whether implementation supports dynamic registration for selection range providers. If this is set to `true`
@@ -4500,6 +4673,8 @@ type SelectionRangeClientCapabilities struct {
 	DynamicRegistration bool `json:"dynamicRegistration,omitempty"`
 }
 
+// SelectionRangeOptions advertises support for selection range requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#selectionRangeOptions
 type SelectionRangeOptions struct {
 	WorkDoneProgressOptions
@@ -4517,6 +4692,9 @@ type SelectionRangeParams struct {
 	PartialResultParams
 }
 
+// SelectionRangeRegistrationOptions selects the documents covered by a selection range registration and
+// provides its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#selectionRangeRegistrationOptions
 type SelectionRangeRegistrationOptions struct {
 	SelectionRangeOptions
@@ -4538,6 +4716,8 @@ type SemanticTokenModifiers string
 // @since 3.16.0
 type SemanticTokenTypes string
 
+// SemanticTokens carries encoded semantic tokens and an optional result ID for later delta requests.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokens
@@ -4551,6 +4731,9 @@ type SemanticTokens struct {
 	Data []uint32 `json:"data"`
 }
 
+// SemanticTokensClientCapabilities reports supported semantic token requests, types, modifiers, formats, and
+// layout features.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensClientCapabilities
@@ -4598,6 +4781,8 @@ type SemanticTokensClientCapabilities struct {
 	AugmentsSyntaxTokens bool `json:"augmentsSyntaxTokens,omitempty"`
 }
 
+// SemanticTokensDelta carries edits to previously returned semantic token data and an optional new result ID.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensDelta
@@ -4607,6 +4792,8 @@ type SemanticTokensDelta struct {
 	Edits []SemanticTokensEdit `json:"edits"`
 }
 
+// SemanticTokensDeltaParams identifies the document and previous semantic token result to update.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensDeltaParams
@@ -4620,6 +4807,8 @@ type SemanticTokensDeltaParams struct {
 	PartialResultParams
 }
 
+// SemanticTokensDeltaPartialResult carries a batch of edits in a streamed semantic token delta response.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensDeltaPartialResult
@@ -4627,6 +4816,8 @@ type SemanticTokensDeltaPartialResult struct {
 	Edits []SemanticTokensEdit `json:"edits"`
 }
 
+// SemanticTokensEdit describes deletion and insertion at an index in the encoded semantic token data.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensEdit
@@ -4649,6 +4840,8 @@ type SemanticTokensFullDelta struct {
 	Delta bool `json:"delta,omitempty"`
 }
 
+// SemanticTokensLegend defines the token type indexes and modifier bits used by encoded semantic tokens.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensLegend
@@ -4659,6 +4852,8 @@ type SemanticTokensLegend struct {
 	TokenModifiers []string `json:"tokenModifiers"`
 }
 
+// SemanticTokensOptions advertises the server's token legend and supported semantic token requests.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensOptions
@@ -4673,6 +4868,8 @@ type SemanticTokensOptions struct {
 	WorkDoneProgressOptions
 }
 
+// SemanticTokensParams identifies the document for a full semantic token request.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensParams
@@ -4683,6 +4880,8 @@ type SemanticTokensParams struct {
 	PartialResultParams
 }
 
+// SemanticTokensPartialResult carries a chunk of encoded semantic token data in a streamed response.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensPartialResult
@@ -4690,6 +4889,8 @@ type SemanticTokensPartialResult struct {
 	Data []uint32 `json:"data"`
 }
 
+// SemanticTokensRangeParams identifies the document and range for a semantic token request.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensRangeParams
@@ -4702,6 +4903,9 @@ type SemanticTokensRangeParams struct {
 	PartialResultParams
 }
 
+// SemanticTokensRegistrationOptions selects the documents covered by a semantic token registration and provides
+// its options.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensRegistrationOptions
@@ -4711,6 +4915,9 @@ type SemanticTokensRegistrationOptions struct {
 	StaticRegistrationOptions
 }
 
+// SemanticTokensWorkspaceClientCapabilities reports whether the server can ask the client to refresh semantic
+// tokens.
+//
 // @since 3.16.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#semanticTokensWorkspaceClientCapabilities
@@ -4839,6 +5046,8 @@ type ServerCapabilities struct {
 	Experimental interface{} `json:"experimental,omitempty"`
 }
 
+// ServerCompletionItemOptions reports whether the server provides completion item label details.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#serverCompletionItemOptions
@@ -4864,6 +5073,8 @@ type ServerInfo struct {
 	Version string `json:"version,omitempty"`
 }
 
+// SetTraceParams specifies the trace level requested by the client.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#setTraceParams
 type SetTraceParams struct {
 	Value TraceValue `json:"value"`
@@ -4932,6 +5143,8 @@ type ShowMessageRequestClientCapabilities struct {
 	MessageActionItem *ClientShowMessageActionItemOptions `json:"messageActionItem,omitempty"`
 }
 
+// ShowMessageRequestParams provides the type, text, and available actions for a message shown to the user.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#showMessageRequestParams
 type ShowMessageRequestParams struct {
 	// The message type. See {@link MessageType}
@@ -5106,6 +5319,9 @@ type SnippetTextEdit struct {
 	AnnotationID *ChangeAnnotationIdentifier `json:"annotationId,omitempty"`
 }
 
+// StaleRequestSupportOptions reports whether the client cancels stale requests and which methods it retries
+// on a ContentModified error.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#staleRequestSupportOptions
@@ -5305,6 +5521,8 @@ type TextDocumentClientCapabilities struct {
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#textDocumentContentChangeEvent
 type (
 	TextDocumentContentChangeEvent = TextDocumentContentChangePartial // (alias)
+	// TextDocumentContentChangePartial describes replacing a range of document text.
+	//
 	// @since 3.18.0
 	//
 	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#textDocumentContentChangePartial
@@ -5320,6 +5538,8 @@ type (
 	}
 )
 
+// TextDocumentContentChangeWholeDocument carries the full document text after a change.
+//
 // @since 3.18.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#textDocumentContentChangeWholeDocument
@@ -5527,6 +5747,9 @@ type TextDocumentSaveRegistrationOptions struct {
 	SaveOptions
 }
 
+// TextDocumentSyncClientCapabilities reports client support for dynamic registration and save-related
+// notifications and requests.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#textDocumentSyncClientCapabilities
 type TextDocumentSyncClientCapabilities struct {
 	// Whether text document synchronization supports dynamic registration.
@@ -5545,6 +5768,8 @@ type TextDocumentSyncClientCapabilities struct {
 // document changes to the language server.
 type TextDocumentSyncKind uint32
 
+// TextDocumentSyncOptions configures how the client synchronizes document open, change, save, and close events.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#textDocumentSyncOptions
 type TextDocumentSyncOptions struct {
 	// Open and close notifications are sent to the server. If omitted open close notification should not
@@ -5594,11 +5819,15 @@ type TypeDefinitionClientCapabilities struct {
 	LinkSupport bool `json:"linkSupport,omitempty"`
 }
 
+// TypeDefinitionOptions advertises support for type definition requests and their progress reporting.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#typeDefinitionOptions
 type TypeDefinitionOptions struct {
 	WorkDoneProgressOptions
 }
 
+// TypeDefinitionParams identifies the document position at which to find a symbol's type definition.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#typeDefinitionParams
 type TypeDefinitionParams struct {
 	TextDocumentPositionParams
@@ -5606,6 +5835,9 @@ type TypeDefinitionParams struct {
 	PartialResultParams
 }
 
+// TypeDefinitionRegistrationOptions selects the documents covered by a type definition registration and
+// provides its options.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#typeDefinitionRegistrationOptions
 type TypeDefinitionRegistrationOptions struct {
 	TextDocumentRegistrationOptions
@@ -5613,6 +5845,9 @@ type TypeDefinitionRegistrationOptions struct {
 	StaticRegistrationOptions
 }
 
+// TypeHierarchyClientCapabilities reports whether the client supports dynamic registration for type hierarchy
+// requests.
+//
 // @since 3.17.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#typeHierarchyClientCapabilities
@@ -5623,6 +5858,8 @@ type TypeHierarchyClientCapabilities struct {
 	DynamicRegistration bool `json:"dynamicRegistration,omitempty"`
 }
 
+// TypeHierarchyItem identifies a type in the hierarchy with its source location and display metadata.
+//
 // @since 3.17.0
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#typeHierarchyItem
@@ -5742,6 +5979,8 @@ type Unregistration struct {
 	Method string `json:"method"`
 }
 
+// UnregistrationParams lists registrations the server asks the client to remove.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#unregistrationParams
 type UnregistrationParams struct {
 	Unregisterations []Unregistration `json:"unregisterations"`
@@ -5768,7 +6007,11 @@ type VersionedTextDocumentIdentifier struct {
 	TextDocumentIdentifier
 }
 type (
-	WatchKind = uint32 // The parameters sent in a will save text document notification.
+	// WatchKind is a bit mask of file change events to watch.
+	WatchKind = uint32
+
+	// WillSaveTextDocumentParams identifies the document about to be saved and the reason for saving it.
+	//
 	// See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#willSaveTextDocumentParams
 	WillSaveTextDocumentParams struct {
 		// The document that will be saved.
@@ -5778,6 +6021,9 @@ type (
 	}
 )
 
+// WindowClientCapabilities reports client support for server-initiated progress, message requests, and showing
+// documents.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#windowClientCapabilities
 type WindowClientCapabilities struct {
 	// It indicates whether the client supports server initiated
@@ -5800,6 +6046,8 @@ type WindowClientCapabilities struct {
 	ShowDocument *ShowDocumentClientCapabilities `json:"showDocument,omitempty"`
 }
 
+// WorkDoneProgressBegin carries the title and initial status of a work done progress report.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressBegin
 type WorkDoneProgressBegin struct {
 	Kind string `json:"kind"`
@@ -5827,18 +6075,24 @@ type WorkDoneProgressBegin struct {
 	Percentage uint32 `json:"percentage,omitempty"`
 }
 
+// WorkDoneProgressCancelParams identifies the work done progress operation to cancel.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressCancelParams
 type WorkDoneProgressCancelParams struct {
 	// The token to be used to report progress.
 	Token ProgressToken `json:"token"`
 }
 
+// WorkDoneProgressCreateParams supplies the token for a work done progress report initiated by the server.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressCreateParams
 type WorkDoneProgressCreateParams struct {
 	// The token to be used to report progress.
 	Token ProgressToken `json:"token"`
 }
 
+// WorkDoneProgressEnd marks a work done progress report complete and can include a final message.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressEnd
 type WorkDoneProgressEnd struct {
 	Kind string `json:"kind"`
@@ -5847,6 +6101,8 @@ type WorkDoneProgressEnd struct {
 	Message string `json:"message,omitempty"`
 }
 
+// WorkDoneProgressOptions indicates whether the server supports reporting work done progress for a request.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressOptions
 type WorkDoneProgressOptions struct {
 	WorkDoneProgress bool `json:"workDoneProgress,omitempty"`
@@ -5858,12 +6114,16 @@ type WorkDoneProgressOptionsAndTextDocumentRegistrationOptions struct {
 	TextDocumentRegistrationOptions
 }
 
+// WorkDoneProgressParams carries the token for reporting the work done progress of a request.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressParams
 type WorkDoneProgressParams struct {
 	// An optional token that a server can use to report work done progress.
 	WorkDoneToken ProgressToken `json:"workDoneToken,omitempty"`
 }
 
+// WorkDoneProgressReport updates the message, percentage, or cancellability of an ongoing progress report.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workDoneProgressReport
 type WorkDoneProgressReport struct {
 	Kind string `json:"kind"`
@@ -6032,6 +6292,8 @@ type (
 	}
 )
 
+// WorkspaceEditClientCapabilities reports which workspace edits the client supports and how it applies them.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workspaceEditClientCapabilities
 type WorkspaceEditClientCapabilities struct {
 	// The client supports versioned document changes in `WorkspaceEdit`s
@@ -6093,6 +6355,9 @@ type WorkspaceFolder struct {
 	Name string `json:"name"`
 }
 
+// WorkspaceFolders5Gn carries the server's workspace folder support and change notification settings in
+// [WorkspaceOptions].
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workspaceFoldersServerCapabilities
 type WorkspaceFolders5Gn struct {
 	// The server has support for workspace folders
@@ -6117,6 +6382,8 @@ type WorkspaceFoldersChangeEvent struct {
 	Removed []WorkspaceFolder `json:"removed"`
 }
 
+// WorkspaceFoldersInitializeParams lists the workspace folders configured in the client at startup.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workspaceFoldersInitializeParams
 type WorkspaceFoldersInitializeParams struct {
 	// The workspace folders configured in the client when the server starts.
@@ -6129,6 +6396,9 @@ type WorkspaceFoldersInitializeParams struct {
 	WorkspaceFolders []WorkspaceFolder `json:"workspaceFolders,omitempty"`
 }
 
+// WorkspaceFoldersServerCapabilities describes the server's workspace folder support and change notification
+// settings.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.17/specification#workspaceFoldersServerCapabilities
 type WorkspaceFoldersServerCapabilities struct {
 	// The server has support for workspace folders

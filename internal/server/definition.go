@@ -8,11 +8,17 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentDeclaration locates the symbol at the requested position, preferring its original source
+// declaration.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_declaration
 func (s *Server) textDocumentDeclaration(params *DeclarationParams) (any, error) {
 	return s.documentSymbolLocation(params.TextDocumentPositionParams, true)
 }
 
+// textDocumentDefinition locates the symbol at the requested position, preferring the implementation selected
+// for an overloaded call.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_definition
 func (s *Server) textDocumentDefinition(params *DefinitionParams) (any, error) {
 	return s.documentSymbolLocation(params.TextDocumentPositionParams, false)
@@ -66,6 +72,8 @@ func (s *Server) documentSymbolLocation(params TextDocumentPositionParams, prefe
 	return *loc, nil
 }
 
+// textDocumentTypeDefinition locates the type declaration for the symbol at the requested position.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_typeDefinition
 func (s *Server) textDocumentTypeDefinition(params *TypeDefinitionParams) (any, error) {
 	proj := s.requestProject()

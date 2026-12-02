@@ -13,6 +13,8 @@ const (
 	CommandXGoGetProperties   = "xgo.getProperties"
 )
 
+// workspaceExecuteCommand decodes the supplied arguments and runs a supported workspace command.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#workspace_executeCommand
 func (s *Server) workspaceExecuteCommand(params *ExecuteCommandParams) (any, error) {
 	switch params.Command {

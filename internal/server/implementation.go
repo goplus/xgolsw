@@ -10,6 +10,9 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
+// textDocumentImplementation returns implementation locations for an interface or interface method, or the
+// definition location for other symbols.
+//
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification/#textDocument_implementation
 func (s *Server) textDocumentImplementation(params *ImplementationParams) (any, error) {
 	filename, err := s.fromDocumentURI(params.TextDocument.URI)
