@@ -145,7 +145,7 @@ onStart => {
 			CompletionItemInsertText:       "getWidget",
 			CompletionItemKind:             FunctionCompletion,
 			CompletionItemInsertTextFormat: PlainTextTextFormat,
-		}.completionItem(Markdown))
+		}.completionItem(Markdown, false))
 
 		mySpriteDotItems := completionItemsAt(t, s, "main.spx", Position{Line: 2, Character: 9})
 		assert.NotEmpty(t, mySpriteDotItems)

@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"maps"
@@ -57,6 +58,7 @@ type Server struct {
 	clientCapabilities ClientCapabilities
 	initializeCalled   bool
 	initialized        bool
+	completionDocs     completionDocumentationCache
 	projectMu          sync.Mutex
 	providerSequence   atomic.Uint64
 	providerSnapshot   providerSnapshot
@@ -111,6 +113,7 @@ func New(
 // Analysis already running may finish, but its messages are discarded.
 func (s *Server) Close() {
 	s.cancel(ErrClosed)
+	s.completionDocs.clear()
 	s.projectMu.Lock()
 	clear(s.pendingDiagnostics)
 	s.projectMu.Unlock()
@@ -150,9 +153,9 @@ func (s *Server) handleCall(c *jsonrpc2.Call) error {
 		if err := s.beginInitialize(); err != nil {
 			return s.replyError(c.ID(), err)
 		}
-		s.runForCallWithReplyHook(c, func() (any, error) {
+		s.runForCallWithReplyHooks(c, func() (any, error) {
 			return s.initialize(&params)
-		}, s.finishInitialize)
+		}, s.finishInitialize, nil)
 		return nil
 	}
 
@@ -178,8 +181,19 @@ func (s *Server) handleCall(c *jsonrpc2.Call) error {
 		if err := UnmarshalJSON(c.Params(), &params); err != nil {
 			return s.replyParseError(c.ID(), err)
 		}
+		s.runCompletionCall(c, &params)
+	case "completionItem/resolve":
+		// Preserve fields outside the subset of CompletionItem the server emits.
+		var item map[string]json.RawMessage
+		if err := UnmarshalJSON(c.Params(), &item); err != nil {
+			return s.replyError(c.ID(), jsonrpc2.ErrInvalidParams)
+		}
+		var label *string
+		if err := UnmarshalJSON(item["label"], &label); err != nil || label == nil {
+			return s.replyError(c.ID(), jsonrpc2.ErrInvalidParams)
+		}
 		s.runForCall(c, func() (any, error) {
-			return s.textDocumentCompletion(&params)
+			return s.completionItemResolve(item)
 		})
 	case "textDocument/signatureHelp":
 		var params SignatureHelpParams
@@ -527,53 +541,57 @@ func (s *Server) wrapWithMetrics(msg jsonrpc2.Message, fn func() (any, error)) f
 
 // runForCall runs a function for a call message and replies with the result or error.
 func (s *Server) runForCall(call *jsonrpc2.Call, fn func() (any, error)) {
-	s.runForCallWithReplyHook(call, fn, nil)
+	s.runForCallWithReplyHooks(call, fn, nil, nil)
 }
 
-// runForCallWithReplyHook runs a function for a call message and replies with
-// the result or error. If beforeReply is not nil, it runs once after the
-// response outcome is known and before the response is sent to the client.
-func (s *Server) runForCallWithReplyHook(call *jsonrpc2.Call, fn func() (any, error), beforeReply func(error)) {
+// runForCallWithReplyHooks runs a function and replies with its result or error.
+// The optional beforeReply hook receives the call error, cancellation cause,
+// or encoding error before delivery. If the call produces an encoded response,
+// the optional afterReply hook receives its delivery error after the send attempt.
+func (s *Server) runForCallWithReplyHooks(call *jsonrpc2.Call, fn func() (any, error), beforeReply, afterReply func(error)) {
+	id := call.ID()
 	ctx, cancelCauseFunc := context.WithCancelCause(s.ctx)
-	s.cancelCauseFuncs.Store(call.ID(), cancelCauseFunc)
+	s.cancelCauseFuncs.Store(id, cancelCauseFunc)
 	wrap := s.wrapWithMetrics(call, fn)
-	go func() (err error) {
+	go func() {
 		defer cancelCauseFunc(nil)
-		runBeforeReply := func(replyErr error) {
-			if beforeReply == nil {
-				return
+		response, callErr := func() (*jsonrpc2.Response, error) {
+			// A reply can start another request with the same ID.
+			defer s.cancelCauseFuncs.Delete(id)
+
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
 			}
-			hook := beforeReply
-			beforeReply = nil
-			hook(replyErr)
-		}
-		defer func() {
-			s.cancelCauseFuncs.Delete(call.ID())
+			s.scheduler.Sched() // Allow cancellation notifications to run.
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
+			}
+
+			result, callErr := wrap()
+			if ctx.Err() != nil {
+				return nil, context.Cause(ctx)
+			}
+			response, err := jsonrpc2.NewResponse(id, result, callErr)
 			if err != nil {
-				runBeforeReply(err)
-				s.replyError(call.ID(), err)
+				return nil, err
 			}
+			return response, callErr
 		}()
 
-		if ctx.Err() != nil {
-			return context.Cause(ctx)
+		if beforeReply != nil {
+			beforeReply(callErr)
 		}
-		s.scheduler.Sched() // Do scheduling to receive (cancel) notifications on the fly.
-		if ctx.Err() != nil {
-			err = context.Cause(ctx)
-			return err
+		if response == nil {
+			s.replyError(id, callErr)
+			return
 		}
-
-		result, callErr := wrap()
-		if ctx.Err() != nil {
-			return context.Cause(ctx)
+		err := s.replyMessage(response)
+		if afterReply != nil {
+			afterReply(err)
 		}
-		resp, err := jsonrpc2.NewResponse(call.ID(), result, callErr)
 		if err != nil {
-			return err
+			s.replyError(id, err)
 		}
-		runBeforeReply(callErr)
-		return s.replyMessage(resp)
 	}()
 }
 

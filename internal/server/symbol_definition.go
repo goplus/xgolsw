@@ -93,26 +93,39 @@ func (def symbolDefinition) markupContent(kind MarkupKind) MarkupContent {
 	return MarkupContent{Kind: PlainText, Value: plainText}
 }
 
+// completionDefinitionData groups the storage referenced by a symbol item.
+type completionDefinitionData struct {
+	definition XGoDefinitionIdentifier
+	format     InsertTextFormat
+	XGoCompletionItemData
+}
+
 // completionItem constructs a [CompletionItem] from a rendered definition.
-func (def symbolDefinition) completionItem(documentationKind MarkupKind) CompletionItem {
-	// Keep the fields referenced by the completion item in one allocation.
-	data := struct {
-		definition XGoDefinitionIdentifier
-		format     InsertTextFormat
-		itemData   CompletionItemData
-	}{
-		definition: def.ID,
-		format:     def.CompletionItemInsertTextFormat,
+func (def symbolDefinition) completionItem(documentationKind MarkupKind, deferDocumentation bool) CompletionItem {
+	item := CompletionItem{
+		Label:      def.CompletionItemLabel,
+		Kind:       def.CompletionItemKind,
+		InsertText: def.CompletionItemInsertText,
 	}
-	data.itemData.Definition = &data.definition
-	return CompletionItem{
-		Label:            def.CompletionItemLabel,
-		Kind:             def.CompletionItemKind,
-		Documentation:    completionDocumentation(def.markupContent(documentationKind)),
-		InsertText:       def.CompletionItemInsertText,
-		InsertTextFormat: &data.format,
-		Data:             &data.itemData,
+	var data *completionDefinitionData
+	if deferDocumentation &&
+		(documentationKind != PlainText || len(def.Overview)+len(def.Detail) > shortCompletionDocumentationBytes) {
+		deferred := &deferredCompletionItemData{
+			overview: def.Overview,
+			detail:   def.Detail,
+		}
+		data = &deferred.completionDefinitionData
+		item.Data = deferred
+	} else {
+		data = new(completionDefinitionData)
+		item.Data = &data.XGoCompletionItemData
+		item.Documentation = completionDocumentation(def.markupContent(documentationKind))
 	}
+	data.definition = def.ID
+	data.format = def.CompletionItemInsertTextFormat
+	data.Definition = &data.definition
+	item.InsertTextFormat = &data.format
+	return item
 }
 
 // definitionsForPkg describes the exported symbols of the given package.
