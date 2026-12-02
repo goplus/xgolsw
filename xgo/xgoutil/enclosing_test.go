@@ -88,6 +88,7 @@ func run() {
 		selection string
 		want      ast.Node
 	}{
+		{"GroupedDeclaration", "var (count int)", "(", (*ast.GenDecl)(nil)},
 		{"ReceiveChannel", "var ch <-chan int", "<-chan", (*ast.ChanType)(nil)},
 		{"SendChannel", "var ch chan<- int", "chan<-", (*ast.ChanType)(nil)},
 		{"BidirectionalChannel", "var ch chan int", "chan", (*ast.ChanType)(nil)},
@@ -101,6 +102,7 @@ func run() {
 		{"IfKeyword", "if ready { work() }", "if", (*ast.IfStmt)(nil)},
 		{"ForKeyword", "for ready { work() }", "for", (*ast.ForStmt)(nil)},
 		{"RangeKeyword", "for key := range values { work(key) }", "for", (*ast.RangeStmt)(nil)},
+		{"BreakKeyword", "for {\nbreak\n}", "break", (*ast.BranchStmt)(nil)},
 		{"SwitchKeyword", "switch value { case 1: work() }", "switch", (*ast.SwitchStmt)(nil)},
 		{"SwitchCase", "switch value { case 1: work() }", "case", (*ast.CaseClause)(nil)},
 		{"SwitchDefault", "switch value { default: work() }", "default", (*ast.CaseClause)(nil)},
@@ -125,18 +127,43 @@ func run() {
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const prefix = "func run() {\n"
-			fset, file, err := newTestFile("main.xgo", prefix+tt.source+"\n}\n")
-			require.NoError(t, err)
-			tokenFile := fset.File(file.Pos())
-			require.NotNil(t, tokenFile)
 			offset := strings.Index(tt.source, tt.selection)
 			require.NotEqual(t, -1, offset)
-			start := tokenFile.Pos(len(prefix) + offset)
-			path, exact := PathEnclosingInterval(file, start, start+token.Pos(len(tt.selection)))
-			require.NotEmpty(t, path)
-			assert.IsType(t, tt.want, path[0])
-			assert.True(t, exact)
-			assert.Same(t, file, path[len(path)-1])
+			start := len(prefix) + offset
+			assertExactEnclosingSelection(t, prefix+tt.source+"\n}\n", start, start+len(tt.selection), tt.want)
 		})
 	}
+
+	t.Run("DeclarationParts", func(t *testing.T) {
+		for _, tt := range []struct {
+			name      string
+			source    string
+			selection string
+			want      ast.Node
+		}{
+			{"MethodReceiver", "func (value Record) handle(data int) {}", "(value Record)", (*ast.FieldList)(nil)},
+			{"VariadicDecorator", "@track(values...)\nfunc run() {}", "...", (*ast.FuncDecorator)(nil)},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				start := strings.Index(tt.source, tt.selection)
+				require.NotEqual(t, -1, start)
+				assertExactEnclosingSelection(t, tt.source+"\n", start, start+len(tt.selection), tt.want)
+			})
+		}
+	})
+}
+
+func assertExactEnclosingSelection(t *testing.T, source string, start, end int, want ast.Node) {
+	t.Helper()
+
+	fset, file, err := newTestFile("main.xgo", source)
+	require.NoError(t, err)
+	tokenFile := fset.File(file.Pos())
+	require.NotNil(t, tokenFile)
+
+	path, exact := PathEnclosingInterval(file, tokenFile.Pos(start), tokenFile.Pos(end))
+	require.NotEmpty(t, path)
+	assert.IsType(t, want, path[0])
+	assert.True(t, exact)
+	assert.Same(t, file, path[len(path)-1])
 }

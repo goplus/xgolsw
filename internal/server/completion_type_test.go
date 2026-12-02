@@ -53,6 +53,47 @@ func TestCompletionContextInvalidCompositeElement(t *testing.T) {
 	}
 }
 
+func TestCompletionContextWrittenCompositeValue(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		literal string
+		want    gotypes.Type
+	}{
+		{name: "UnresolvedType", literal: `Missing{1}`},
+		{name: "ScalarType", literal: `int{1}`},
+		{name: "MixedStructElements", literal: `Record{Count: 1, 2}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "NonIdentifierStructKey", literal: `Record{"Count": 1}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "ExtraStructElement", literal: `Record{1, 2, 3}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "UnresolvedMapKey", literal: `map[string]int{missing: 1}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "UnkeyedMapElement", literal: `map[string]int{1}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "ImplicitArrayIndex", literal: `[4]int{2: 1, 2}`, want: gotypes.NewArray(gotypes.Typ[gotypes.Int], 4)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, "type Record struct{ Count, Limit int }\nvar value = |"+tt.literal+"\n")
+			s := newTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			ctx := newCompletionTestContext(t, s, filename, pos)
+			require.Len(t, ctx.astFile.Decls, 2)
+			decl := requireValueAs[*ast.GenDecl](t, ctx.astFile.Decls[1])
+			require.Len(t, decl.Specs, 1)
+			spec := requireValueAs[*ast.ValueSpec](t, decl.Specs[0])
+			require.Len(t, spec.Values, 1)
+			literal := requireValueAs[*ast.CompositeLit](t, spec.Values[0])
+			resolver := &autoPropertyResolver{proj: ctx.proj}
+
+			value := ctx.writtenCompositeValue(resolver, literal, nil)
+			if tt.want == nil {
+				assert.Nil(t, value.Type)
+			} else {
+				require.NotNil(t, value.Type)
+				assert.True(t, gotypes.Identical(tt.want, value.Type), "got %v, want %v", value.Type, tt.want)
+			}
+			assert.Zero(t, resolver.codeBuilder().InternalStack().Len())
+		})
+	}
+}
+
 func TestServerTextDocumentCompletionIncompleteTypeDeclaration(t *testing.T) {
 	for _, tt := range []struct{ name, source string }{
 		{"OpeningBracket", "type Box["},
@@ -253,6 +294,22 @@ var value string = dict[candidate|Text]()`, "candidateText", "candidateLength"},
 			}
 		})
 	}
+}
+
+func TestServerTextDocumentCompletionIndexedFunctionCallee(t *testing.T) {
+	const filename = "main.xgo"
+	source, pos := typeDisplayTestSource(t, `import api "example.com/api"
+var fn func(func(int) string) string = api.Us|[func(int) string]
+`)
+	s := newGenericCompletionTestServer(t, newTestServer, filename, source)
+	_, err := s.getProj().TypeInfo()
+	require.ErrorContains(t, err, "Us")
+
+	item := completionItemByLabel(completionItemsAt(t, s, filename, pos), "Use")
+	require.NotNil(t, item)
+	require.NotNil(t, item.Documentation)
+	documentation := requireValueAs[MarkupContent](t, item.Documentation.Value)
+	assert.Contains(t, documentation.Value, "func Use(value func(int) string) string")
 }
 
 func TestServerTextDocumentCompletionXGoxValueArguments(t *testing.T) {

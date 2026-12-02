@@ -7160,31 +7160,37 @@ func (ch DocumentChange) Valid() bool {
 	return n == 1
 }
 
+// UnmarshalJSON replaces the document change after a successful decode.
 func (d *DocumentChange) UnmarshalJSON(data []byte) error {
-	var m map[string]any
-	if err := json.Unmarshal(data, &m); err != nil {
+	var fields map[string]any
+	if err := json.Unmarshal(data, &fields); err != nil {
 		return err
 	}
 
-	if _, ok := m["textDocument"]; ok {
-		d.TextDocumentEdit = new(TextDocumentEdit)
-		return json.Unmarshal(data, d.TextDocumentEdit)
+	var change DocumentChange
+	var target any
+	_, hasTextDocument := fields["textDocument"]
+	switch kind := fields["kind"]; {
+	case hasTextDocument:
+		change.TextDocumentEdit = new(TextDocumentEdit)
+		target = change.TextDocumentEdit
+	case kind == "create":
+		change.CreateFile = new(CreateFile)
+		target = change.CreateFile
+	case kind == "rename":
+		change.RenameFile = new(RenameFile)
+		target = change.RenameFile
+	case kind == "delete":
+		change.DeleteFile = new(DeleteFile)
+		target = change.DeleteFile
+	default:
+		return fmt.Errorf("DocumentChanges: unexpected kind: %q", kind)
 	}
-
-	// The {Create,Rename,Delete}File types all share a 'kind' field.
-	kind := m["kind"]
-	switch kind {
-	case "create":
-		d.CreateFile = new(CreateFile)
-		return json.Unmarshal(data, d.CreateFile)
-	case "rename":
-		d.RenameFile = new(RenameFile)
-		return json.Unmarshal(data, d.RenameFile)
-	case "delete":
-		d.DeleteFile = new(DeleteFile)
-		return json.Unmarshal(data, d.DeleteFile)
+	if err := json.Unmarshal(data, target); err != nil {
+		return err
 	}
-	return fmt.Errorf("DocumentChanges: unexpected kind: %q", kind)
+	*d = change
+	return nil
 }
 
 func (d *DocumentChange) MarshalJSON() ([]byte, error) {
@@ -9131,27 +9137,39 @@ func (t Or_TextDocumentEdit_edits_Elem) MarshalJSON() ([]byte, error) {
 	return nil, fmt.Errorf("type %T not one of [AnnotatedTextEdit SnippetTextEdit TextEdit]", t)
 }
 
-func (t *Or_TextDocumentEdit_edits_Elem) UnmarshalJSON(x []byte) error {
-	if string(x) == "null" {
+// UnmarshalJSON selects the edit variant from the content and annotation fields.
+func (t *Or_TextDocumentEdit_edits_Elem) UnmarshalJSON(data []byte) error {
+	const invalidEdit = "unmarshal failed to match one of [AnnotatedTextEdit SnippetTextEdit TextEdit]"
+	var edit *struct {
+		Range        Range                       `json:"range"`
+		NewText      *string                     `json:"newText"`
+		Snippet      *StringValue                `json:"snippet"`
+		AnnotationID *ChangeAnnotationIdentifier `json:"annotationId"`
+	}
+	if err := json.Unmarshal(data, &edit); err != nil {
+		return &UnmarshalError{fmt.Sprintf("%s: %v", invalidEdit, err)}
+	}
+
+	switch {
+	case edit == nil:
 		t.Value = nil
-		return nil
+	case edit.Snippet != nil:
+		t.Value = SnippetTextEdit{
+			Range:        edit.Range,
+			Snippet:      *edit.Snippet,
+			AnnotationID: edit.AnnotationID,
+		}
+	case edit.NewText != nil:
+		text := TextEdit{Range: edit.Range, NewText: *edit.NewText}
+		if edit.AnnotationID != nil {
+			t.Value = AnnotatedTextEdit{AnnotationID: edit.AnnotationID, TextEdit: text}
+		} else {
+			t.Value = text
+		}
+	default:
+		return &UnmarshalError{invalidEdit}
 	}
-	var h0 AnnotatedTextEdit
-	if err := json.Unmarshal(x, &h0); err == nil {
-		t.Value = h0
-		return nil
-	}
-	var h1 SnippetTextEdit
-	if err := json.Unmarshal(x, &h1); err == nil {
-		t.Value = h1
-		return nil
-	}
-	var h2 TextEdit
-	if err := json.Unmarshal(x, &h2); err == nil {
-		t.Value = h2
-		return nil
-	}
-	return &UnmarshalError{"unmarshal failed to match one of [AnnotatedTextEdit SnippetTextEdit TextEdit]"}
+	return nil
 }
 
 func (t Or_TextDocumentFilter) MarshalJSON() ([]byte, error) {

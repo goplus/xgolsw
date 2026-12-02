@@ -240,6 +240,27 @@ func TestStructMembers(t *testing.T) {
 		}
 	})
 
+	t.Run("StopAtTransitivelyEmbeddedMethod", func(t *testing.T) {
+		pkg := gotypes.NewPackage("example.com/framework", "framework")
+		read := newTestFunc(pkg, "Read", false)
+		write := newTestFunc(pkg, "Write", false)
+		reader := gotypes.NewNamed(gotypes.NewTypeName(token.NoPos, pkg, "Reader", nil),
+			gotypes.NewInterfaceType([]*gotypes.Func{read, write}, nil).Complete(), nil)
+		derived := gotypes.NewNamed(gotypes.NewTypeName(token.NoPos, pkg, "Derived", nil),
+			gotypes.NewInterfaceType(nil, []gotypes.Type{reader}).Complete(), nil)
+		field := gotypes.NewField(token.NoPos, pkg, "Derived", derived, true)
+		outer := gotypes.NewStruct([]*gotypes.Var{field}, nil)
+
+		var members []StructMember
+		for member := range StructMembers(outer, nil) {
+			members = append(members, member)
+			if member.Member == read {
+				break
+			}
+		}
+		assert.Equal(t, []StructMember{{Member: field}, {Member: read, Selector: reader}}, members)
+	})
+
 	t.Run("NilNamedType", func(t *testing.T) {
 		var (
 			named  *gotypes.Named
@@ -249,6 +270,10 @@ func TestStructMembers(t *testing.T) {
 			called = true
 		}
 		assert.False(t, called)
+	})
+
+	t.Run("BasicType", func(t *testing.T) {
+		assert.Empty(t, slices.Collect(StructMembers(gotypes.Typ[gotypes.String], nil)))
 	})
 
 	t.Run("NonStructType", func(t *testing.T) {

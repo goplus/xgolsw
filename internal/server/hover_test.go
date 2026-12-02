@@ -1685,6 +1685,31 @@ func run() {
 		assert.NotContains(t, hover.Contents.Value, "First member documentation.")
 	})
 
+	t.Run("UnresolvedEnumInitializer", func(t *testing.T) {
+		const filename = "main.xgo"
+		source, pos := typeDisplayTestSource(t, `type Mode const (
+	// Broken is still being edited.
+	Bro|ken = missing
+)
+`)
+		s := newTestServer(t, map[string][]byte{filename: []byte(source)})
+		t.Cleanup(s.Close)
+		_, err := s.getProj().TypeInfo()
+		require.ErrorContains(t, err, "missing")
+
+		hover, err := s.textDocumentHover(&HoverParams{
+			TextDocumentPositionParams: TextDocumentPositionParams{
+				TextDocument: TextDocumentIdentifier{URI: s.toDocumentURI(filename)},
+				Position:     pos,
+			},
+		})
+		require.NoError(t, err)
+		require.NotNil(t, hover)
+		assert.Contains(t, hover.Contents.Value, "const Broken")
+		assert.Contains(t, hover.Contents.Value, "Broken is still being edited.")
+		assert.Equal(t, Range{Start: Position{Line: 2, Character: 1}, End: Position{Line: 2, Character: 7}}, hover.Range)
+	})
+
 	t.Run("LocalEnumMember", func(t *testing.T) {
 		m := map[string][]byte{
 			"main.xgo": []byte(`func run() {

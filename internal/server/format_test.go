@@ -2219,6 +2219,36 @@ onStart => {
 }
 
 func TestFormatClassDecls(t *testing.T) {
+	t.Run("DeclarationsBeforeSyntaxError", func(t *testing.T) {
+		const filename = "main_fixture.gox"
+		const source = `func update() {}
+
+const Limit=1
+
+@track
+var broken int
+
+// A trailing declaration after the parse error.
+func trailing() {}
+`
+		s := newFrameworkTestServer(t, map[string][]byte{filename: []byte(source)})
+		t.Cleanup(s.Close)
+		proj := s.getProj()
+		file, err := proj.ASTFile(filename)
+		require.Error(t, err)
+		require.NotNil(t, file)
+		require.NotEmpty(t, file.Decls)
+		trailing := requireValueAs[*ast.FuncDecl](t, file.Decls[len(file.Decls)-1])
+		require.Equal(t, "trailing", trailing.Name.Name)
+
+		formatted, err := formatClassDecls(proj, filename)
+		require.NoError(t, err)
+		assert.Equal(t, `const Limit = 1
+
+func update() {}
+`, string(formatted))
+	})
+
 	t.Run("LineDirectives", func(t *testing.T) {
 		s := newFrameworkTestServer(t, map[string][]byte{
 			"main_fixture.gox": []byte(`func run() {

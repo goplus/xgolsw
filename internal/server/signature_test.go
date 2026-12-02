@@ -11,7 +11,11 @@ import (
 
 func TestServerTextDocumentSignatureHelp(t *testing.T) {
 	t.Run("OverloadTypeArguments", func(t *testing.T) {
-		const imports = "import dep \"example.com/dependency\"\n"
+		const (
+			imports           = "import dep \"example.com/dependency\"\n"
+			tailSignature     = "collectTailOrLabelled(A Type, first A, tail ...B) []B"
+			labelledSignature = "collectTailOrLabelled(A Type, first A, label string, tail ...B) []B"
+		)
 		for _, tt := range []struct {
 			name, call      string
 			wantLabels      []string
@@ -40,9 +44,23 @@ func TestServerTextDocumentSignatureHelp(t *testing.T) {
 			{name: "InferredDependentValueWithIncompatibleArgument", call: `(dep.joinSlicesOrPair)(int, []int{1}, "te|xt")`, incomplete: true,
 				wantLabels: []string{"joinSlicesOrPair(A Type, first S, second S) S"}, activeParameter: 2},
 			{name: "InferredVariadicExpansion", call: `(dep.collectTailOrLabel|led)(int, 1, [][]int{{2}}...)`,
-				wantLabels: []string{"collectTailOrLabelled(A Type, first A, tail ...B) []B"}},
+				wantLabels: []string{tailSignature}},
 			{name: "InferredVariadicTailWithEditedFirstElement", call: `(dep.collectTailOrLabelled)(int, 1, mis|sing, []int{2})`, incomplete: true,
-				wantLabels: []string{"collectTailOrLabelled(A Type, first A, tail ...B) []B", "collectTailOrLabelled(A Type, first A, label string, tail ...B) []B"}, activeParameter: 2},
+				wantLabels: []string{tailSignature, labelledSignature}, activeParameter: 2},
+			{
+				name:            "InferredVariadicTailBeforeUnresolvedArgument",
+				call:            `(dep.collectTailOrLabelled)(int, 1,| missing, []int{2})`,
+				wantLabels:      []string{tailSignature, labelledSignature},
+				activeParameter: 2,
+				incomplete:      true,
+			},
+			{
+				name:            "InferredVariadicTailAfterUnresolvedArgument",
+				call:            `(dep.collectTailOrLabelled)(int, 1, missing, []int{2}, |)`,
+				wantLabels:      []string{tailSignature, labelledSignature},
+				activeParameter: 2,
+				incomplete:      true,
+			},
 			{name: "InferredVariadicTailFromFixedArgument", call: `(dep.compareSlicesOrPair)(int, []int{1}, []in|t{2})`,
 				wantLabels: []string{"compareSlicesOrPair(A Type, first S, others ...S) S"}, activeParameter: 2},
 			{name: "CheckedFirstArgument", call: "(dep.convertEither)(|1)",

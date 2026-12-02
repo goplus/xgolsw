@@ -585,6 +585,27 @@ func main() {
 		assert.Equal(t, int64(1), slot.Input.Value)
 	})
 
+	t.Run("XGoUnitDecimalValue", func(t *testing.T) {
+		const filename = "main.xgo"
+		s := newXGoUnitTestServer(t, `import "example.com/unit"
+
+func pause(seconds unit.Seconds) {}
+
+/* `+"\U0001f600"+` */ pause 2.5s
+`)
+		t.Cleanup(s.Close)
+		requireNoDiagnostics(t, s)
+
+		slots, err := s.xgoGetInputSlots([]XGoGetInputSlotsParams{
+			{TextDocument: TextDocumentIdentifier{URI: s.toDocumentURI(filename)}},
+		})
+		require.NoError(t, err)
+		require.Len(t, slots, 1)
+		assert.Equal(t, XGoInput{Kind: XGoInputKindInPlace, Type: XGoInputTypeDecimal, Value: 2.5}, slots[0].Input)
+		assert.Equal(t, XGoInputTypeDecimal, slots[0].Accept.Type)
+		assert.Equal(t, Range{Start: Position{Line: 4, Character: 15}, End: Position{Line: 4, Character: 18}}, slots[0].Range)
+	})
+
 	t.Run("XGoUnitImportedAliasFallbackValue", func(t *testing.T) {
 		s := newXGoUnitTestServer(t, `import "example.com/unit"
 
@@ -1191,6 +1212,23 @@ func main() {
 			assert.NotEmpty(t, got.Range)
 		})
 	}
+
+	t.Run("UnsupportedOperand", func(t *testing.T) {
+		for _, tt := range []struct{ name, expr string }{
+			{"FractionalComplement", "^1.5"},
+			{"NegatedString", `-"value"`},
+			{"ComplexLiteral", "+1i"},
+			{"UnresolvedIdentifier", "+missing"},
+			{"NestedArithmetic", "-(1 + 2)"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				ctx, value := inputSlotTestValue(t, tt.expr)
+				expr := requireValueAs[*ast.UnaryExpr](t, value)
+
+				assert.Nil(t, createValueInputSlotFromUnaryExpr(ctx, expr, nil))
+			})
+		}
+	})
 }
 
 func TestIsBlank(t *testing.T) {
@@ -1483,6 +1521,20 @@ func main() {
 		got := createValueInputSlotFromBasicLit(ctx, invalidStringLit, nil)
 		assert.Nil(t, got)
 	})
+}
+
+func TestCreateValueInputSlotFromNumberUnitLit(t *testing.T) {
+	for _, tt := range []struct{ name, literal string }{
+		{"IntegerOverflow", "9223372036854775808ms"},
+		{"DecimalOverflow", "1e9999ms"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx, value := inputSlotTestValue(t, tt.literal)
+			lit := requireValueAs[*ast.NumberUnitLit](t, value)
+
+			assert.Nil(t, createValueInputSlotFromNumberUnitLit(ctx, lit, nil))
+		})
+	}
 }
 
 func TestCreateValueInputSlotFromIdent(t *testing.T) {
@@ -1883,6 +1935,21 @@ func inputSlotTestContext(t *testing.T, s *Server, filename string) *inputSlotCo
 	ctx := newInputSlotContext(proj, astFile, nil)
 	require.NotNil(t, ctx.typeInfo)
 	return ctx
+}
+
+func inputSlotTestValue(t *testing.T, expression string) (*inputSlotContext, ast.Expr) {
+	t.Helper()
+
+	const filename = "main.xgo"
+	s := newTestServer(t, map[string][]byte{filename: []byte("var value = " + expression + "\n")})
+	t.Cleanup(s.Close)
+	ctx := inputSlotTestContext(t, s, filename)
+	require.Len(t, ctx.astFile.Decls, 1)
+	decl := requireValueAs[*ast.GenDecl](t, ctx.astFile.Decls[0])
+	require.Len(t, decl.Specs, 1)
+	spec := requireValueAs[*ast.ValueSpec](t, decl.Specs[0])
+	require.Len(t, spec.Values, 1)
+	return ctx, spec.Values[0]
 }
 
 func inputSlotLargeListFiles(elementCount int) map[string][]byte {

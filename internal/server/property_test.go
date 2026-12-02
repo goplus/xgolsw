@@ -562,6 +562,49 @@ const Limit = 1
 	}
 }
 
+func TestMemberCandidates(t *testing.T) {
+	const source = `type Base struct { Count, Limit int }
+type Record struct {
+	Base
+	Name string
+}
+
+func (Record) Size() int { return 1 }
+
+type Reader interface {
+	Read() int
+	Write() int
+}
+`
+	for _, tt := range []struct {
+		name  string
+		owner string
+		stop  string
+		want  []string
+	}{
+		{name: "StopAtNamedMethod", owner: "Record", stop: "Size", want: []string{"Size"}},
+		{name: "StopAtStructField", owner: "Record", stop: "Base", want: []string{"Size", "Base"}},
+		{name: "StopAtPromotedField", owner: "Record", stop: "Count", want: []string{"Size", "Base", "Name", "Count"}},
+		{name: "StopAtInterfaceMethod", owner: "Reader", stop: "Read", want: []string{"Read"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
+			t.Cleanup(s.Close)
+			info, err := s.getProj().TypeInfo()
+			require.NoError(t, err)
+			owner := requirePropertyTestType(t, info.Pkg, tt.owner)
+			var names []string
+			for obj := range memberCandidates(owner) {
+				names = append(names, obj.Name())
+				if obj.Name() == tt.stop {
+					break
+				}
+			}
+			assert.Equal(t, tt.want, names)
+		})
+	}
+}
+
 func TestMemberTypeName(t *testing.T) {
 	t.Run("ClassMembers", func(t *testing.T) {
 		s := newFrameworkTestServer(t, map[string][]byte{
