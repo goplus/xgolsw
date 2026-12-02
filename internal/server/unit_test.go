@@ -303,3 +303,36 @@ client.Run count = 2|cm
 	require.NotNil(t, hover)
 	assert.Contains(t, hover.Contents.Value, "unit `cm` for `unit.Distance`")
 }
+
+func TestSameXGoUnitExpectedType(t *testing.T) {
+	const pkgPath = "example.com/units"
+	for _, tt := range []struct {
+		name      string
+		otherPath string
+		otherName string
+		want      bool
+	}{
+		{name: "SeparateImportsOfSameType", otherPath: pkgPath, otherName: "Seconds", want: true},
+		{name: "TypesFromDifferentPackages", otherPath: "example.com/other", otherName: "Seconds"},
+		{name: "DifferentAliasesOfSameBasicType", otherPath: pkgPath, otherName: "Meters"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			first := gotypes.NewPackage(pkgPath, "units")
+			other := gotypes.NewPackage(tt.otherPath, "units")
+			a := gotypes.NewAlias(gotypes.NewTypeName(token.NoPos, first, "Seconds", nil), gotypes.Typ[gotypes.Float64])
+			b := gotypes.NewAlias(gotypes.NewTypeName(token.NoPos, other, tt.otherName, nil), gotypes.Typ[gotypes.Float64])
+			assert.Equal(t, tt.want, sameXGoUnitExpectedType(a, b))
+		})
+	}
+
+	t.Run("BasicTypes", func(t *testing.T) {
+		assert.True(t, sameXGoUnitExpectedType(gotypes.Typ[gotypes.Float64], gotypes.Typ[gotypes.Float64]))
+		assert.False(t, sameXGoUnitExpectedType(gotypes.Typ[gotypes.Float64], gotypes.Typ[gotypes.Int]))
+	})
+
+	t.Run("MissingType", func(t *testing.T) {
+		pkg := gotypes.NewPackage(pkgPath, "units")
+		seconds := gotypes.NewAlias(gotypes.NewTypeName(token.NoPos, pkg, "Seconds", nil), gotypes.Typ[gotypes.Float64])
+		assert.False(t, sameXGoUnitExpectedType(seconds, nil))
+	})
+}

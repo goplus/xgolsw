@@ -276,6 +276,16 @@ func (r Record) Backend() string { return Mode }
 		assert.NotEmpty(t, doc.Types["int"].Doc)
 	})
 
+	t.Run("PackageWithoutExports", func(t *testing.T) {
+		outputFile := filepath.Join(t.TempDir(), "pkgdata.zip")
+		require.NoError(t, generate([]string{"unsafe", "fmt"}, outputFile))
+		zr, err := zip.OpenReader(outputFile)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, zr.Close()) })
+		require.Len(t, zr.File, 2)
+		assert.ElementsMatch(t, []string{"fmt.pkgexport", "fmt.pkgdoc"}, []string{zr.File[0].Name, zr.File[1].Name})
+	})
+
 	t.Run("Empty", func(t *testing.T) {
 		outputFile := filepath.Join(t.TempDir(), "pkgdata.zip")
 		require.NoError(t, generate(nil, outputFile))

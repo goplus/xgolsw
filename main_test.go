@@ -683,6 +683,40 @@ func (Item) Read() int { return 1 }
 	}
 }
 
+func TestXGoLanguageServerHandleMessage(t *testing.T) {
+	const wantInvalidArity = "expected 1 argument"
+	for _, tt := range []struct {
+		name string
+		args []any
+		want string
+	}{
+		{name: "MissingArgument", want: wantInvalidArity},
+		{
+			name: "TooManyArguments",
+			args: []any{
+				map[string]any{"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": map[string]any{}},
+				nil,
+			},
+			want: wantInvalidArity,
+		},
+		{name: "NonObjectMessage", args: []any{"initialize"}, want: "message argument must be an object"},
+		{name: "InvalidMessage", args: []any{map[string]any{"jsonrpc": "2.0"}}, want: "invalid request"},
+		{
+			name: "UnsupportedResponse",
+			args: []any{map[string]any{"jsonrpc": "2.0", "id": 1, "result": nil}},
+			want: "unsupported message type",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			handle, replies := newTestServer(t, "main.xgo", "echo 1\n", nil)
+			result := handle.Call("handleMessage", tt.args...)
+			require.True(t, result.InstanceOf(js.Global().Get("Error")))
+			assert.Contains(t, result.Get("message").String(), tt.want)
+			callTestServer(t, handle, replies, "initialize", map[string]any{"capabilities": map[string]any{}})
+		})
+	}
+}
+
 func TestXGoLanguageServerReplyMessage(t *testing.T) {
 	notification, err := jsonrpc2.NewNotification("test", nil)
 	require.NoError(t, err)
@@ -773,6 +807,23 @@ func TestXGoLanguageServerReplyMessage(t *testing.T) {
 				assert.Equal(t, tt.wantParses, parses)
 			})
 		}
+	})
+
+	t.Run("EncodingError", func(t *testing.T) {
+		var called bool
+		reply := js.FuncOf(func(js.Value, []js.Value) any {
+			called = true
+			return nil
+		})
+		t.Cleanup(reply.Release)
+		s := &XGoLanguageServer{messageReplier: reply.Value}
+		message := struct {
+			jsonrpc2.Message
+			Value json.RawMessage `json:"value"`
+		}{Message: notification, Value: json.RawMessage("{")}
+		var marshalErr *json.MarshalerError
+		assert.ErrorAs(t, s.ReplyMessage(message), &marshalErr)
+		assert.False(t, called)
 	})
 
 	t.Run("ClientError", func(t *testing.T) {

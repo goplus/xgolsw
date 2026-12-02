@@ -64,6 +64,36 @@ func TestInspectorPreorder(t *testing.T) {
 			})
 		}
 	})
+
+	t.Run("SyntaxErrors", func(t *testing.T) {
+		for _, tt := range []struct {
+			name, source string
+			filter       ast.Node
+		}{
+			{"IncompleteDecorator", "@track\nvar value int\n", (*ast.BadDecl)(nil)},
+			{"InvalidOperand", "var value = 1 + )\n", (*ast.BadExpr)(nil)},
+			{"GoStatementWithoutCall", "func run() { go 1 }\n", (*ast.BadStmt)(nil)},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				fset := token.NewFileSet()
+				file, err := parser.ParseFile(fset, "broken.xgo", tt.source, parser.ParseComments)
+				require.Error(t, err)
+				require.NotNil(t, file)
+				next, err := parser.ParseFile(fset, "next.xgo", "echo 1\n", parser.ParseComments)
+				require.NoError(t, err)
+
+				var got []ast.Node
+				New([]*ast.File{file, next}).Preorder([]ast.Node{tt.filter, (*ast.CallExpr)(nil)}, func(node ast.Node) {
+					got = append(got, node)
+				})
+				require.Len(t, got, 2)
+				assert.IsType(t, tt.filter, got[0])
+				assert.Equal(t, "broken.xgo", fset.Position(got[0].Pos()).Filename)
+				assert.IsType(t, (*ast.CallExpr)(nil), got[1])
+				assert.Equal(t, "next.xgo", fset.Position(got[1].Pos()).Filename)
+			})
+		}
+	})
 }
 
 func TestInspectorNodes(t *testing.T) {
@@ -174,12 +204,13 @@ type Runner interface { Run(int) string }
 type Box struct { Value int }
 func (box *Box) Run(value int) string {
 	values := [...]int{1, 2, 3}
+	first := values[0]
 	copy := values[1:2:3]
 	for index, value := range copy {
 		if value < 0 { continue }
 		switch index { case 0, 1: value++; default: value-- }
 	}
-	return support.Format(box.Value, values...)
+	return support.Format(first, box.Value, values...)
 }
 func skip() { unreachable := 1 }
 func run(ch chan int, incoming <-chan int, outgoing chan<- int, value any) {
@@ -199,10 +230,10 @@ loop:
 		default: goto done
 		}
 	}
-done:
 	support.Get[int, string](1, "x")
 	_ = (func() {})
 	_ = map[string]int{"x": 1}
+done:
 }
 `,
 		`type Color const (Red = iota)

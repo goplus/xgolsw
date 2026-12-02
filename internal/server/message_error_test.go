@@ -2,7 +2,9 @@ package server
 
 import (
 	"encoding/json"
+	"net/url"
 	"testing"
+	"time"
 
 	"github.com/goplus/xgolsw/jsonrpc2"
 	"github.com/goplus/xgolsw/protocol"
@@ -62,6 +64,52 @@ func TestServerHandleMessageInvalidCalls(t *testing.T) {
 				initializeServerForTest(t, s, replier)
 				assert.True(t, s.isInitialized())
 			}
+		})
+	}
+}
+
+func TestServerHandleMessageInvalidDocumentURI(t *testing.T) {
+	document := TextDocumentIdentifier{URI: "file:///bad%XX.xgo"}
+	position := TextDocumentPositionParams{TextDocument: document}
+	for _, tt := range []struct {
+		name   string
+		method string
+		params any
+	}{
+		{
+			name:   "Completion",
+			method: "textDocument/completion",
+			params: CompletionParams{TextDocumentPositionParams: position},
+		},
+		{
+			name:   "TypeDefinition",
+			method: "textDocument/typeDefinition",
+			params: TypeDefinitionParams{TextDocumentPositionParams: position},
+		},
+		{
+			name:   "Formatting",
+			method: "textDocument/formatting",
+			params: DocumentFormattingParams{
+				TextDocument: document,
+				Options:      protocol.FormattingOptions{TabSize: 4, InsertSpaces: true},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s := newTestServer(t, map[string][]byte{"main.xgo": []byte("echo 1\n")})
+			t.Cleanup(s.Close)
+			replier := newMockReplier()
+			s.replier = replier
+			initializeServerForTest(t, s, replier)
+
+			id := jsonrpc2.NewStringID("invalid-document")
+			call, err := jsonrpc2.NewCall(id, tt.method, tt.params)
+			require.NoError(t, err)
+			require.NoError(t, s.HandleMessage(call))
+			response := replier.waitForResponse(id, 5*time.Second)
+			require.NotNil(t, response)
+			assert.ErrorContains(t, response.Err(), "failed to decode document URI")
+			assert.ErrorIs(t, response.Err(), url.EscapeError("%XX"))
 		})
 	}
 }

@@ -4,6 +4,7 @@ import (
 	goast "go/ast"
 	goparser "go/parser"
 	gotypes "go/types"
+	"slices"
 	"testing"
 
 	"github.com/goplus/gogen"
@@ -363,6 +364,40 @@ func TestResolveCallExprArg(t *testing.T) {
 	})
 }
 
+func TestResolvedCallExprArgsForFunc(t *testing.T) {
+	pkg := gotypes.NewPackage("example.com/choose", "choose")
+	markAsXGoPackage(pkg)
+	param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, pkg, "T", nil), anyType())
+	sig := gotypes.NewSignatureType(nil, nil, []*gotypes.TypeParam{param},
+		gotypes.NewTuple(gotypes.NewParam(token.NoPos, pkg, "value", param)), nil, false)
+	candidate := gotypes.NewFunc(token.NoPos, pkg, "XGox_Choose", sig)
+	selected := newTestFunc(pkg, "choose", false,
+		gotypes.NewParam(token.NoPos, pkg, "value", gotypes.Typ[gotypes.String]))
+
+	expr, err := parser.ParseExpr("choose(int, 1)")
+	require.NoError(t, err)
+	call, ok := expr.(*ast.CallExpr)
+	require.True(t, ok)
+	require.Len(t, call.Args, 2)
+	typeArg, ok := call.Args[0].(*ast.Ident)
+	require.True(t, ok)
+	info := newTestTypeInfo(nil, map[*ast.Ident]gotypes.Object{
+		CallExprFunIdent(call): selected,
+		typeArg:                gotypes.Universe.Lookup("int"),
+	})
+
+	args := slices.Collect(ResolvedCallExprArgsForFunc(info, call, candidate))
+	require.Len(t, args, 2)
+	assert.Same(t, candidate, args[0].Fun)
+	assert.Same(t, typeArg, args[0].Arg)
+	assert.True(t, args[0].IsTypeArg())
+	assert.Same(t, candidate, args[1].Fun)
+	assert.Same(t, call.Args[1], args[1].Arg)
+	assert.False(t, args[1].IsTypeArg())
+	assert.Equal(t, 1, args[1].ParamIndex)
+	assert.Equal(t, gotypes.Typ[gotypes.Int], args[1].ExpectedType)
+}
+
 func TestResolvedCallExprArgsForSignature(t *testing.T) {
 	pkg := gotypes.NewPackage("example.com/overloads", "overloads")
 	selected := newTestFunc(pkg, "use", false, gotypes.NewParam(token.NoPos, pkg, "value", gotypes.Typ[gotypes.String]))
@@ -530,6 +565,7 @@ func TestBindCallExprParamsTemplateReceiver(t *testing.T) {
 	const declarations = `package fixture
 const XGoPackage = true
 type Client[T any] struct{}
+var value int
 func XGot_Client_Accept(client *Client[int], value int) {}
 func XGot_Client_Reject(client string, value int) {}
 func XGot_Client_Use[T any](client *Client[T], value T) {}
@@ -544,6 +580,7 @@ func XGot_Client_XGox_Require[T ~int](client Client[T], value T) {}
 		{"IncompatibleReceiver", "client.reject(value)", "XGot_Client_Reject", false},
 		{"BeforeFirstArgument", "client.use()", "XGot_Client_Use", true},
 		{"MatchingTypeArgument", "client.select(int, value)", "XGot_Client_XGox_Select", true},
+		{"ValueAsTypeArgument", "client.select(value, value)", "XGot_Client_XGox_Select", false},
 		{"IncompatibleTypeArgument", "client.select(string, value)", "XGot_Client_XGox_Select", false},
 		{"UnsatisfiedConstraint", "client.require(string, value)", "XGot_Client_XGox_Require", false},
 	} {
@@ -570,7 +607,12 @@ func XGot_Client_XGox_Require[T ~int](client Client[T], value T) {}
 			if len(call.Args) == 2 {
 				typeArg, ok := call.Args[0].(*ast.Ident)
 				require.True(t, ok)
-				info.Uses[typeArg] = gotypes.Universe.Lookup(typeArg.Name)
+				obj := pkg.Scope().Lookup(typeArg.Name)
+				if obj == nil {
+					obj = gotypes.Universe.Lookup(typeArg.Name)
+				}
+				require.NotNil(t, obj)
+				info.Uses[typeArg] = obj
 			}
 
 			sig, params := ResolveFuncSignatureForCall(info, call, fun)

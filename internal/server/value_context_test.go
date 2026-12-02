@@ -1,8 +1,11 @@
 package server
 
 import (
+	gotypes "go/types"
 	"testing"
 
+	"github.com/goplus/xgo/ast"
+	"github.com/goplus/xgolsw/xgo/xgoutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -314,4 +317,114 @@ use(Config{Value: "value"})
 			}
 		})
 	}
+}
+
+func TestLiteralElementTypes(t *testing.T) {
+	type element struct {
+		value string
+		typ   gotypes.Type
+	}
+	for _, tt := range []struct {
+		name   string
+		source string
+		want   []element
+	}{
+		{
+			name:   "StopAfterTupleElement",
+			source: "type Pair (count int, name string)\nvar value Pair = (1, \"first\")\n",
+			want:   []element{{value: "1", typ: gotypes.Typ[gotypes.Int]}},
+		},
+		{
+			name:   "StopAfterMapKey",
+			source: `var value = map[string]int{"first": 1, "second": 2}`,
+			want:   []element{{value: `"first"`, typ: gotypes.Typ[gotypes.String]}},
+		},
+		{
+			name:   "StopAfterMapValue",
+			source: `var value = map[string]int{"first": 1, "second": 2}`,
+			want: []element{
+				{value: `"first"`, typ: gotypes.Typ[gotypes.String]},
+				{value: "1", typ: gotypes.Typ[gotypes.Int]},
+			},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			s := newTestServer(t, map[string][]byte{filename: []byte(tt.source)})
+			t.Cleanup(s.Close)
+			proj := s.getProj()
+			info, err := proj.TypeInfo()
+			require.NoError(t, err)
+			file, err := proj.ASTFile(filename)
+			require.NoError(t, err)
+			require.NotEmpty(t, file.Decls)
+			decl := requireValueAs[*ast.GenDecl](t, file.Decls[len(file.Decls)-1])
+			require.Len(t, decl.Specs, 1)
+			spec := requireValueAs[*ast.ValueSpec](t, decl.Specs[0])
+			require.Len(t, spec.Names, 1)
+			require.Len(t, spec.Values, 1)
+			literal := spec.Values[0]
+			container := info.TypeOf(spec.Names[0])
+			require.NotNil(t, container)
+
+			var got []element
+			for elem, typ := range literalElementTypes(literal, container) {
+				value := requireValueAs[*ast.BasicLit](t, elem)
+				require.NotNil(t, typ)
+				got = append(got, element{value: value.Value, typ: typ})
+				if len(got) == len(tt.want) {
+					break
+				}
+			}
+			assert.Equal(t, tt.want, got)
+		})
+	}
+}
+
+func TestExpectedExprTypes(t *testing.T) {
+	for _, tt := range []struct {
+		name   string
+		source string
+		want   gotypes.Type
+	}{
+		{name: "StringIndex", source: "var text string\nvar _ = text[tar|get]", want: gotypes.Typ[gotypes.Int]},
+		{name: "NonIndexableValue", source: "var count int\nvar _ = count[tar|get]"},
+		{name: "UnresolvedIndexContainer", source: "var _ = missing[tar|get]"},
+		{name: "IndexedValue", source: "var values []int\nvar _ = val|ues[0]"},
+		{name: "SlicedValue", source: "var values []int\nvar _ = val|ues[:1]"},
+		{
+			name:   "ErrorWrapDefaultWithUnresolvedCall",
+			source: "var value string = missing()?: tar|get",
+			want:   gotypes.Typ[gotypes.String],
+		},
+		{name: "ArrayLiteralKey", source: "var _ = [2]int{tar|get: 1}", want: gotypes.Typ[gotypes.Int]},
+		{name: "MapLiteralKey", source: "var _ = map[string]int{tar|get: 1}", want: gotypes.Typ[gotypes.String]},
+		{name: "SliceElement", source: `var values []string = [tar|get, ""]`, want: gotypes.Typ[gotypes.String]},
+		{name: "MatrixElement", source: `var values [][]string = [tar|get; ""]`, want: gotypes.Typ[gotypes.String]},
+		{name: "UnresolvedSendChannel", source: "func run() { missing <- tar|get }"},
+		{name: "InvalidSendChannel", source: "var count int\nfunc run() { count <- tar|get }"},
+		{name: "SendTarget", source: "func run() { tar|get <- 1 }"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, tt.source+"\n")
+			s := newTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			ctx := newCompletionTestContext(t, s, filename, pos)
+			path, _ := xgoutil.PathEnclosingInterval(ctx.astFile, ctx.pos-1, ctx.pos)
+			require.NotEmpty(t, path)
+			require.IsType(t, (*ast.Ident)(nil), path[0])
+
+			got := expectedExprTypes(ctx.typeInfo, path)
+			if tt.want == nil {
+				assert.Empty(t, got)
+				return
+			}
+			assert.Equal(t, []gotypes.Type{tt.want}, got)
+		})
+	}
+
+	t.Run("EmptyPath", func(t *testing.T) {
+		assert.Empty(t, expectedExprTypes(nil, nil))
+	})
 }

@@ -704,6 +704,37 @@ func Reset() { value = 0 }
 		assert.Len(t, snapshot.fileCaches, len(proj.fileCaches))
 	})
 
+	t.Run("FileCacheWithoutAST", func(t *testing.T) {
+		const filename = "main.xgo"
+		proj := newTestProject(t, map[string]*File{filename: file("echo 1\n")}, FeatAll)
+		type testCacheKind struct{}
+		kind := testCacheKind{}
+		var builds int
+		proj.RegisterFileCacheBuilder(kind, func(_ *Project, _ string, file *File) (any, error) {
+			builds++
+			return string(file.Content), nil
+		})
+
+		value, err := proj.FileCache(kind, filename)
+		require.NoError(t, err)
+		assert.Equal(t, "echo 1\n", value)
+
+		snapshot := proj.Snapshot()
+		value, err = snapshot.FileCache(kind, filename)
+		require.NoError(t, err)
+		assert.Equal(t, "echo 1\n", value)
+		assert.Equal(t, 1, builds)
+
+		snapshot.PutFile(filename, file("echo 2\n"))
+		value, err = snapshot.FileCache(kind, filename)
+		require.NoError(t, err)
+		assert.Equal(t, "echo 2\n", value)
+		value, err = proj.FileCache(kind, filename)
+		require.NoError(t, err)
+		assert.Equal(t, "echo 1\n", value)
+		assert.Equal(t, 2, builds)
+	})
+
 	t.Run("FilesSnapshotIsUpdated", func(t *testing.T) {
 		files := map[string]*File{
 			"test.go": file("package test"),

@@ -538,11 +538,16 @@ type Toggle const (
 	BoolValue = true
 )
 
+type Settings struct { Interval int }
+
 var (
 	integerMap map[Integer]int
+	integerChannel chan Integer
 	integers []Integer
 	bytes []byte
 )
+
+func accept(callback func() Integer) {}
 
 func run() {
 `
@@ -551,84 +556,115 @@ func run() {
 			name       string
 			expression string
 			wantLabels []string
+			wantField  string
 		}{
-			{name: "IfCondition", expression: "\tif I {}", wantLabels: []string{"BoolValue"}},
-			{name: "ForCondition", expression: "\tfor I {}", wantLabels: []string{"BoolValue"}},
-			{name: "LogicalOperand", expression: "\t_ = true && I", wantLabels: []string{"BoolValue"}},
-			{name: "UnaryNot", expression: "\t_ = !I", wantLabels: []string{"BoolValue"}},
-			{name: "UnaryAdd", expression: "\t_ = +I", wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"}},
+			{name: "IfCondition", expression: "\tif I| {}", wantLabels: []string{"BoolValue"}},
+			{name: "ForCondition", expression: "\tfor I| {}", wantLabels: []string{"BoolValue"}},
+			{name: "TaglessSwitch", expression: "\tswitch {\n\tcase I|:\n\t}", wantLabels: []string{"BoolValue"}},
+			{name: "LogicalOperand", expression: "\t_ = true && I|", wantLabels: []string{"BoolValue"}},
+			{name: "UnaryNot", expression: "\t_ = !I|", wantLabels: []string{"BoolValue"}},
+			{name: "BitwiseComplement", expression: "\t_ = ^I|", wantLabels: []string{"IntegerValue"}},
+			{name: "AddressOperand", expression: "\t_ = &I|"},
+			{name: "UnaryAdd", expression: "\t_ = +I|", wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"}},
 			{
 				name:       "NumericAddition",
-				expression: "\t_ = 1 + I",
+				expression: "\t_ = 1 + I|",
 				wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"},
 			},
 			{
 				name:       "FractionalAddition",
-				expression: "\t_ = 1.5 + I",
+				expression: "\t_ = 1.5 + I|",
 				wantLabels: []string{"FloatValue", "ComplexValue"},
 			},
 			{
 				name:       "IntegralFloatAddition",
-				expression: "\t_ = 1.0 + I",
+				expression: "\t_ = 1.0 + I|",
 				wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"},
 			},
-			{name: "ImaginaryAddition", expression: "\t_ = 1i + I", wantLabels: []string{"ComplexValue"}},
-			{name: "StringAddition", expression: "\t_ = \"\" + I", wantLabels: []string{"StringValue"}},
+			{name: "ImaginaryAddition", expression: "\t_ = 1i + I|", wantLabels: []string{"ComplexValue"}},
+			{name: "StringAddition", expression: "\t_ = \"\" + I|", wantLabels: []string{"StringValue"}},
 			{
 				name:       "Subtraction",
-				expression: "\t_ = 1 - I",
+				expression: "\t_ = 1 - I|",
 				wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"},
 			},
-			{name: "BitwiseOperand", expression: "\t_ = 1 & I", wantLabels: []string{"IntegerValue"}},
-			{name: "BooleanComparison", expression: "\t_ = I == false", wantLabels: []string{"BoolValue"}},
-			{name: "NumericComparison", expression: "\t_ = I < 1", wantLabels: []string{"IntegerValue", "FloatValue"}},
-			{name: "StringComparison", expression: "\t_ = I < \"\"", wantLabels: []string{"StringValue"}},
-			{name: "UnicodeStringComparison", expression: "\t_ = \"\U0001f600\" < I", wantLabels: []string{"StringValue"}},
-			{name: "NilComparison", expression: "\t_ = I == nil"},
-			{name: "ShiftCount", expression: "\t_ = 1 << I", wantLabels: []string{"IntegerValue"}},
-			{name: "Index", expression: "\t_ = []int{1}[I]", wantLabels: []string{"IntegerValue"}},
-			{name: "SliceBound", expression: "\t_ = []int{1}[I:]", wantLabels: []string{"IntegerValue"}},
-			{name: "CompositeLiteralIndex", expression: "\t_ = []int{I: 1}", wantLabels: []string{"IntegerValue"}},
-			{name: "IndexContainer", expression: "\t_ = I[0]", wantLabels: []string{"StringValue"}},
-			{name: "Len", expression: "\t_ = len(I)", wantLabels: []string{"StringValue"}},
-			{name: "Cap", expression: "\t_ = cap(I)"},
-			{name: "MakeLength", expression: "\t_ = make([]int, I)", wantLabels: []string{"IntegerValue"}},
-			{name: "ComplexReal", expression: "\t_ = complex(I, 1)", wantLabels: []string{"FloatValue"}},
-			{name: "Real", expression: "\t_ = real(I)", wantLabels: []string{"ComplexValue"}},
-			{name: "AppendElement", expression: "\t_ = append(integers, I)", wantLabels: []string{"IntegerValue"}},
-			{name: "AppendString", expression: "\t_ = append(bytes, I...)", wantLabels: []string{"StringValue"}},
-			{name: "AppendListContainer", expression: "\t_ = append([I], IntegerValue)", wantLabels: []string{"IntegerValue"}},
-			{name: "AppendListContainerString", expression: "\t_ = append([I], \"value\"...)"},
-			{name: "AppendableSend", expression: "\tintegers <- I", wantLabels: []string{"IntegerValue"}},
-			{name: "AppendableSendString", expression: "\tbytes <- I...", wantLabels: []string{"StringValue"}},
-			{name: "AppendableSendEllipsis", expression: "\tintegers <- I..."},
-			{name: "DeleteKey", expression: "\tdelete(integerMap, I)", wantLabels: []string{"IntegerValue"}},
-			{name: "AppendContainer", expression: "\t_ = append(I, IntegerValue)"},
-			{name: "Clear", expression: "\tclear(I)"},
-			{name: "Close", expression: "\tclose(I)"},
-			{name: "Copy", expression: "\t_ = copy(I, integers)"},
-			{name: "CopyString", expression: "\t_ = copy(bytes, I)", wantLabels: []string{"StringValue"}},
-			{name: "CopyListSource", expression: "\t_ = copy(integers, [I])", wantLabels: []string{"IntegerValue"}},
-			{name: "CopyListDestination", expression: "\t_ = copy([I], integers)", wantLabels: []string{"IntegerValue"}},
-			{name: "IncompleteCopyDestination", expression: "\t_ = copy([I])", wantLabels: labels},
-			{name: "New", expression: "\t_ = new(I)"},
-			{name: "Range", expression: "\tfor value <- I { _ = value }", wantLabels: []string{"IntegerValue", "StringValue"}},
-			{name: "RangeExpressionStart", expression: "\tfor value <- I:10 { _ = value }", wantLabels: []string{"IntegerValue", "FloatValue"}},
+			{name: "BitwiseOperand", expression: "\t_ = 1 & I|", wantLabels: []string{"IntegerValue"}},
+			{name: "BooleanComparison", expression: "\t_ = I| == false", wantLabels: []string{"BoolValue"}},
+			{name: "NumericComparison", expression: "\t_ = I| < 1", wantLabels: []string{"IntegerValue", "FloatValue"}},
+			{name: "StringComparison", expression: "\t_ = I| < \"\"", wantLabels: []string{"StringValue"}},
+			{name: "UnicodeStringComparison", expression: "\t_ = \"\U0001f600\" < I|", wantLabels: []string{"StringValue"}},
+			{name: "NilComparison", expression: "\t_ = I| == nil"},
+			{name: "ShiftLeftOperand", expression: "\t_ = I| << 1", wantLabels: []string{"IntegerValue"}},
+			{name: "ShiftCount", expression: "\t_ = 1 << I|", wantLabels: []string{"IntegerValue"}},
+			{name: "ArrayLength", expression: "\tvar values [I|]int\n\t_ = values", wantLabels: []string{"IntegerValue"}},
+			{name: "Index", expression: "\t_ = []int{1}[I|]", wantLabels: []string{"IntegerValue"}},
+			{name: "IndexContainer", expression: "\t_ = I|[0]", wantLabels: []string{"StringValue"}},
+			{name: "SliceBound", expression: "\t_ = []int{1}[I|:]", wantLabels: []string{"IntegerValue"}},
+			{name: "StructFieldName", expression: "\t_ = Settings{I|: 1}", wantField: "Interval"},
+			{name: "ExtraStructElement", expression: "\t_ = Settings{1, I|}"},
+			{name: "CompositeLiteralIndex", expression: "\t_ = []int{I|: 1}", wantLabels: []string{"IntegerValue"}},
+			{
+				name: "SpreadElement",
+				expression: `	_ = [
+		integers
+		I|...
+	]`,
+			},
+			{name: "Len", expression: "\t_ = len(I|)", wantLabels: []string{"StringValue"}},
+			{name: "Cap", expression: "\t_ = cap(I|)"},
+			{name: "MakeType", expression: "\t_ = make(I|, 1)"},
+			{name: "MakeLength", expression: "\t_ = make([]int, I|)", wantLabels: []string{"IntegerValue"}},
+			{name: "New", expression: "\t_ = new(I|)"},
+			{name: "ComplexReal", expression: "\t_ = complex(I|, 1)", wantLabels: []string{"FloatValue"}},
+			{name: "Real", expression: "\t_ = real(I|)", wantLabels: []string{"ComplexValue"}},
+			{name: "DeleteMap", expression: "\tdelete(I|, IntegerValue)"},
+			{name: "DeleteKey", expression: "\tdelete(integerMap, I|)", wantLabels: []string{"IntegerValue"}},
+			{name: "Clear", expression: "\tclear(I|)"},
+			{name: "Close", expression: "\tclose(I|)"},
+			{name: "AppendContainer", expression: "\t_ = append(I|, IntegerValue)"},
+			{name: "AppendElement", expression: "\t_ = append(integers, I|)", wantLabels: []string{"IntegerValue"}},
+			{name: "AppendNonByteEllipsis", expression: "\t_ = append(integers, I|...)"},
+			{name: "AppendString", expression: "\t_ = append(bytes, I|...)", wantLabels: []string{"StringValue"}},
+			{name: "AppendListContainer", expression: "\t_ = append([I|], IntegerValue)", wantLabels: []string{"IntegerValue"}},
+			{name: "AppendListContainerSlice", expression: "\t_ = append([I|], integers...)", wantLabels: []string{"IntegerValue"}},
+			{name: "AppendListContainerUntyped", expression: "\t_ = append([I|], 1)", wantLabels: []string{"IntegerValue", "FloatValue", "ComplexValue"}},
+			{name: "IncompleteAppend", expression: "\t_ = append([I|])", wantLabels: labels},
+			{name: "AppendListContainerString", expression: "\t_ = append([I|], \"value\"...)"},
+			{name: "Copy", expression: "\t_ = copy(I|, integers)"},
+			{name: "CopyNonByteSource", expression: "\t_ = copy(integers, I|)"},
+			{name: "CopyString", expression: "\t_ = copy(bytes, I|)", wantLabels: []string{"StringValue"}},
+			{name: "CopyListSource", expression: "\t_ = copy(integers, [I|])", wantLabels: []string{"IntegerValue"}},
+			{name: "CopyListDestination", expression: "\t_ = copy([I|], integers)", wantLabels: []string{"IntegerValue"}},
+			{name: "IncompleteCopyDestination", expression: "\t_ = copy([I|])", wantLabels: labels},
+			{name: "CopyListDestinationWithUnresolvedSource", expression: "\t_ = copy([I|], missing)", wantLabels: labels},
+			{name: "ChannelSendTarget", expression: "\tI| <- 1"},
+			{name: "ChannelSendMultipleValues", expression: "\tintegerChannel <- I|, 2"},
+			{name: "AppendableSend", expression: "\tintegers <- I|", wantLabels: []string{"IntegerValue"}},
+			{name: "AppendableSendString", expression: "\tbytes <- I|...", wantLabels: []string{"StringValue"}},
+			{name: "AppendableSendEllipsis", expression: "\tintegers <- I|..."},
+			{name: "ForPhraseRange", expression: "\tfor value <- I| { _ = value }", wantLabels: []string{"IntegerValue", "StringValue"}},
+			{name: "GoRange", expression: "\tfor value := range I| { _ = value }", wantLabels: []string{"IntegerValue", "StringValue"}},
+			{name: "RangeExpressionStart", expression: "\tfor value <- I|:10 { _ = value }", wantLabels: []string{"IntegerValue", "FloatValue"}},
 			{
 				name:       "ListComprehensionRange",
-				expression: "\t_ = [value for value <- I]",
+				expression: "\t_ = [value for value <- I|]",
 				wantLabels: []string{"IntegerValue", "StringValue"},
 			},
+			{name: "ComprehensionFilter", expression: "\t_ = [value for value <- integers, I|]", wantLabels: []string{"BoolValue"}},
+			{name: "LambdaReturn", expression: "\taccept => { return I| }", wantLabels: []string{"IntegerValue"}},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				s := newTestServer(t, map[string][]byte{
-					"main.xgo": []byte(sourcePrefix + tt.expression + "\n}\n"),
-				})
+				const filename = "main.xgo"
+				source, pos := typeDisplayTestSource(t, sourcePrefix+tt.expression+"\n}\n")
+				s := newTestServer(t, map[string][]byte{filename: []byte(source)})
+				t.Cleanup(s.Close)
 
-				items := completionItemsAt(t, s, "main.xgo", Position{
-					Line:      uint32(strings.Count(sourcePrefix, "\n")),
-					Character: uint32(UTF16Len(tt.expression[:strings.Index(tt.expression, "I")+len("I")])),
-				})
+				items := completionItemsAt(t, s, filename, pos)
+				if tt.wantField != "" {
+					field := completionItemByLabel(items, tt.wantField)
+					require.NotNil(t, field)
+					assert.Equal(t, FieldCompletion, field.Kind)
+				}
 				for _, label := range labels {
 					item := completionItemByLabel(items, label)
 					if slices.Contains(tt.wantLabels, label) {

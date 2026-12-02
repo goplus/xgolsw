@@ -836,7 +836,7 @@ func TestServerCodeActionDocumentVersion(t *testing.T) {
 			var decoded []CodeAction
 			require.NoError(t, json.Unmarshal(encoded, &decoded))
 			require.Len(t, decoded, 1)
-			assert.Equal(t, "var (\n\tcount int\n\n\tstep int\n)\n", applyCodeActionTestEdits(t, source, actions[0], uri))
+			assert.Equal(t, "var (\n\tcount int\n\n\tstep int\n)\n", applyCodeActionTestEdits(t, source, decoded[0], uri))
 			if !tt.wantVersioned {
 				assert.Empty(t, actions[0].Edit.DocumentChanges)
 				assert.Len(t, actions[0].Edit.Changes, 1)
