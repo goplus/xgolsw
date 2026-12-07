@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"go/constant"
 	gotypes "go/types"
+	"io"
 	"testing"
 
 	"github.com/goplus/xgo/token"
@@ -20,7 +21,7 @@ import (
 
 func TestNewProject(t *testing.T) {
 	t.Run("PlainXGo", func(t *testing.T) {
-		project, _, err := NewProject(map[string]*xgo.File{
+		project, _, _, err := NewProject(map[string]*xgo.File{
 			"main.xgo": {Content: []byte("var Count = 1\n")},
 		}, Options{PkgData: testPkgData(t)})
 		require.NoError(t, err)
@@ -36,6 +37,7 @@ class -embed -prefix=Actor *.actor Item
 import f example.com/framework
 `
 		files := map[string]*xgo.File{
+			GoxModPath: {Content: []byte(frameworkConfig)},
 			"main.actor": {Content: []byte(`var (
 Count = measure(1)
 Limit = f.Limit
@@ -43,13 +45,18 @@ Limit = f.Limit
 `)},
 			"Worker.actor": {Content: []byte("var Count = 1\n")},
 		}
-		options := Options{ClassFrameworkConfig: frameworkConfig, PkgData: testPkgData(t)}
-		first, data, err := NewProject(files, options)
+		options := Options{PkgData: testPkgData(t)}
+		first, data, loader, err := NewProject(files, options)
 		require.NoError(t, err)
-		second, _, err := NewProject(files, options)
+		second, _, _, err := NewProject(nil, options)
 		require.NoError(t, err)
 		assert.NotSame(t, first.Module(), second.Module())
 		assert.NotSame(t, first.Importer, second.Importer)
+
+		module, err := loader.Load(files[GoxModPath])
+		require.NoError(t, err)
+		first.SetModule(module)
+		assert.False(t, second.Module().IsClass(".actor"))
 		info, err := first.TypeInfo()
 		require.NoError(t, err)
 		assert.NotNil(t, info.Pkg.Scope().Lookup("ActorWorker"))
@@ -63,35 +70,115 @@ Limit = f.Limit
 		assert.Equal(t, testframework.NewPkgDoc(t), doc)
 		assert.False(t, first.Module().IsClass(".spx"))
 		snapshot := first.Snapshot()
-		options.ClassFrameworkConfig = ""
-		plain, _, err := NewProject(nil, options)
-		require.NoError(t, err)
-		assert.False(t, plain.Module().IsClass(".actor"))
 		assert.Same(t, options.PkgData, data)
-		_, err = second.TypeInfo()
-		require.NoError(t, err)
 		assert.Same(t, first.Module(), snapshot.Module())
 		_, err = snapshot.TypeInfo()
 		require.NoError(t, err)
 	})
+}
 
-	for _, tt := range []struct{ name, source string }{
-		{"InvalidSyntax", "project"},
-		{"InvalidExtension", "project . App example.com/framework"},
-		{"MissingProject", "class *.actor Item"},
-		{"InvalidImport", "import alias example.com/framework"},
+func TestModuleLoaderLoad(t *testing.T) {
+	t.Run("Absent", func(t *testing.T) {
+		project, _, loader, err := NewProject(nil, Options{
+			ClassFrameworkModules: []string{testframework.PkgPath},
+			PkgData:               testPkgData(t),
+		})
+		require.NoError(t, err)
+		module, err := loader.Load(nil)
+		require.NoError(t, err)
+		assert.Same(t, project.Module(), module)
+	})
+
+	t.Run("DependencyPrecedence", func(t *testing.T) {
+		project, _, loader, err := NewProject(nil, Options{
+			ClassFrameworkModules: []string{testframework.PkgPath},
+			PkgData:               testPkgData(t),
+		})
+		require.NoError(t, err)
+		assert.True(t, project.Module().IsClass(".actor"))
+		const goxMod = `project main.actor Other example.com/framework
+import local example.com/framework
+
+project main.local App example.com/framework
+`
+		module, err := loader.Load(&xgo.File{Content: []byte(goxMod)})
+		require.NoError(t, err)
+		dependency, ok := module.LookupClass(".actor")
+		require.True(t, ok)
+		assert.Equal(t, "App", dependency.Class)
+		require.Len(t, dependency.Import, 1)
+		assert.Equal(t, "f", dependency.Import[0].Name)
+		assert.True(t, module.IsClass(".local"))
+	})
+
+	for _, tt := range []struct{ name, source, message string }{
+		{"InvalidSyntax", "project", "usage: project"},
+		{"InvalidExtension", "project . App example.com/framework", GoxModPath},
+		{"MissingProject", "class *.actor Item", GoxModPath},
+		{"InvalidImport", "import alias example.com/framework", GoxModPath},
+		{"InvalidAutoLambda", "project main.actor App example.com/framework\nautolambda (\n\tonStart(\n)\n", "gox.mod: invalid module syntax"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			project, data, err := NewProject(nil, Options{ClassFrameworkConfig: tt.source})
-			require.ErrorContains(t, err, "invalid class framework configuration")
-			assert.Nil(t, project)
-			assert.Nil(t, data)
+			_, _, loader, err := NewProject(nil, Options{PkgData: testPkgData(t)})
+			require.NoError(t, err)
+			module, err := loader.Load(&xgo.File{Content: []byte(tt.source)})
+			assert.ErrorContains(t, err, tt.message)
+			assert.Nil(t, module)
+		})
+	}
+}
+
+func TestNewProjectInvalidClassFrameworkModules(t *testing.T) {
+	const dir = "modules/" + testframework.PkgPath + "/"
+	const projectConfig = "project main.actor App " + testframework.PkgPath + "\n"
+	for _, tt := range []struct {
+		name    string
+		entries map[string]string
+		want    string
+	}{
+		{name: "MissingModule", want: "failed to find module"},
+		{name: "MissingDefinition", entries: map[string]string{dir + "module": testframework.PkgPath}, want: "gox.mod"},
+		{
+			name:    "InvalidSyntax",
+			entries: map[string]string{dir + "module": testframework.PkgPath, dir + "gox.mod": "project\n"},
+			want:    "usage: project",
+		},
+		{
+			name:    "NoFrameworkDeclarations",
+			entries: map[string]string{dir + "module": testframework.PkgPath, dir + "gox.mod": "xgo 1.7.5\n"},
+			want:    "not a classfile module",
+		},
+		{
+			name:    "InvalidAutoLambda",
+			entries: map[string]string{dir + "module": testframework.PkgPath, dir + "gox.mod": projectConfig + "autolambda (\n\tonStart(\n)\n"},
+			want:    "gox.mod:",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			archive := zip.NewWriter(&buf)
+			for name, contents := range tt.entries {
+				entry, err := archive.Create(name)
+				require.NoError(t, err)
+				_, err = io.WriteString(entry, contents)
+				require.NoError(t, err)
+			}
+			require.NoError(t, archive.Close())
+			data, err := pkgdata.New(buf.Bytes())
+			require.NoError(t, err)
+			_, _, _, err = NewProject(nil, Options{
+				ClassFrameworkModules: []string{testframework.PkgPath},
+				PkgData:               data,
+			})
+			require.ErrorContains(t, err, "failed to load class framework module")
+			assert.ErrorContains(t, err, testframework.PkgPath)
+			assert.ErrorContains(t, err, tt.want)
 		})
 	}
 }
 
 func TestNewProjectDefaults(t *testing.T) {
-	project, data, err := NewProject(nil, Options{})
+	project, data, _, err := NewProject(nil, Options{})
 	require.NoError(t, err)
 	assert.True(t, project.Module().IsClass("_test.gox"))
 	assert.False(t, project.Module().IsClass(".spx"))
@@ -127,7 +214,7 @@ func TestNewProjectPkgDataIsolation(t *testing.T) {
 		require.NoError(t, writer.Close())
 		data, err := pkgdata.New(buf.Bytes())
 		require.NoError(t, err)
-		project, data, err := NewProject(nil, Options{PkgData: data})
+		project, data, _, err := NewProject(nil, Options{PkgData: data})
 		require.NoError(t, err)
 		projects = append(projects, project)
 		archives = append(archives, data)

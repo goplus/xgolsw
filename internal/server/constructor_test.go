@@ -26,7 +26,7 @@ func TestNew(t *testing.T) {
 		typeInfo, err := proj.TypeInfo()
 		require.NoError(t, err)
 
-		s := New(proj, nil, fileMapGetter(files), &MockScheduler{},
+		s := New(proj, nil, nil, fileMapGetter(files), &MockScheduler{},
 			func() ([]string, error) { return nil, nil },
 			func(string) (*pkgdoc.PkgDoc, error) { return nil, fs.ErrNotExist },
 		)
@@ -88,7 +88,7 @@ var _ framework.Item
 					return nil, fs.ErrNotExist
 				}
 			}
-			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc)
+			s := New(proj, nil, nil, fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc)
 			check := func() {
 				t.Helper()
 

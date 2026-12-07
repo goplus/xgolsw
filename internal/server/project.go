@@ -1,8 +1,10 @@
 package server
 
 import (
+	"bytes"
 	"maps"
 
+	"github.com/goplus/xgolsw/internal/config"
 	"github.com/goplus/xgolsw/xgo"
 )
 
@@ -36,14 +38,20 @@ func (s *Server) requestProject() *xgo.Project {
 	return proj
 }
 
-// syncProject refreshes provider files and returns a stable source snapshot.
-// Provider callbacks and analysis run without holding the document state lock.
+// syncProject returns a stable source snapshot after refreshing provider files.
 func (s *Server) syncProject() *xgo.Project {
+	proj, _ := s.syncProjectSnapshot()
+	return proj
+}
+
+// syncProjectSnapshot refreshes provider files and returns a snapshot and its gox.mod diagnostic.
+// Provider callbacks and analysis run without holding the document state lock.
+func (s *Server) syncProjectSnapshot() (*xgo.Project, *Diagnostic) {
 	files := s.readProviderFiles()
 	s.projectMu.Lock()
 	defer s.projectMu.Unlock()
 	s.syncFilesLocked(files)
-	return s.projectSnapshotLocked()
+	return s.projectSnapshotLocked(), s.goxModDiagnostic
 }
 
 // syncFilesLocked merges provider files with open documents. The caller holds projectMu.
@@ -60,8 +68,38 @@ func (s *Server) syncFilesLocked(snapshot providerSnapshot) {
 	proj := s.getProj()
 	revision := proj.Revision()
 	proj.UpdateFiles(provided)
+	s.syncGoxModLocked()
 	if proj.Revision() != revision {
 		s.queueOpenDiagnosticsLocked()
+	}
+}
+
+// syncGoxModLocked reloads class frameworks when the effective gox.mod changes.
+// Invalid edits keep the current module and update the gox.mod diagnostic.
+// The caller holds projectMu.
+func (s *Server) syncGoxModLocked() {
+	if s.moduleLoader == nil {
+		return
+	}
+	proj := s.getProj()
+	file, _ := proj.File(config.GoxModPath)
+	previous := s.goxModFile
+	s.goxModFile = file
+	if file == previous || (file != nil && previous != nil && bytes.Equal(file.Content, previous.Content)) {
+		return
+	}
+
+	module, err := s.moduleLoader.Load(file)
+	if err == nil && proj.Module() != module {
+		proj.SetModule(module)
+	}
+	hadDiagnostic := s.goxModDiagnostic != nil
+	s.goxModDiagnostic = nil
+	if err != nil {
+		s.goxModDiagnostic = newGoxModDiagnostic(file, err)
+	}
+	if hadDiagnostic || err != nil {
+		s.queueDiagnosticsLocked(s.toDocumentURI(config.GoxModPath), &diagnosticRequest{clear: err == nil})
 	}
 }
 

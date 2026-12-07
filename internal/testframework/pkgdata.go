@@ -8,6 +8,7 @@ import (
 	goast "go/ast"
 	goparser "go/parser"
 	gotypes "go/types"
+	"io"
 	"testing"
 
 	"github.com/goplus/xgo/token"
@@ -31,8 +32,8 @@ func NewFmtPackage(t testing.TB, fset *token.FileSet) *gotypes.Package {
 	return pkg
 }
 
-// NewPkgDataZip builds an archive containing framework exports and documentation
-// together with the minimal fmt exports required by XGo builtins.
+// NewPkgDataZip builds an archive containing framework exports, documentation,
+// and module metadata together with the fmt exports required by XGo builtins.
 func NewPkgDataZip(t testing.TB) []byte {
 	t.Helper()
 
@@ -51,6 +52,14 @@ func NewPkgDataZip(t testing.TB) []byte {
 	w, err = zw.Create(PkgPath + ".pkgdoc")
 	require.NoError(t, err)
 	require.NoError(t, json.NewEncoder(w).Encode(NewPkgDoc(t)))
+	w, err = zw.Create("modules/" + PkgPath + "/module")
+	require.NoError(t, err)
+	_, err = io.WriteString(w, PkgPath+"\n")
+	require.NoError(t, err)
+	w, err = zw.Create("modules/" + PkgPath + "/gox.mod")
+	require.NoError(t, err)
+	_, err = io.WriteString(w, "project main.actor App "+PkgPath+"\nclass -embed -prefix=Actor *.actor Item\nimport f "+PkgPath+"\n")
+	require.NoError(t, err)
 	require.NoError(t, zw.Close())
 	return buf.Bytes()
 }

@@ -16,6 +16,7 @@ import (
 	"github.com/goplus/xgo/ast"
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgolsw/internal/analysis"
+	"github.com/goplus/xgolsw/internal/config"
 	"github.com/goplus/xgolsw/jsonrpc2"
 	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/goplus/xgolsw/xgo"
@@ -47,6 +48,7 @@ type Server struct {
 	cancel             context.CancelCauseFunc
 	workspaceRootURI   DocumentURI
 	workspaceRootFS    *xgo.Project
+	moduleLoader       *config.ModuleLoader
 	replier            MessageReplier
 	analyzers          []*analysis.Analyzer
 	fileMapGetter      FileMapGetter // TODO(wyvern): Remove this field.
@@ -63,6 +65,8 @@ type Server struct {
 	providerSequence   atomic.Uint64
 	providerSnapshot   providerSnapshot
 	openFiles          map[string]*xgo.File
+	goxModFile         *xgo.File
+	goxModDiagnostic   *Diagnostic
 	analysisSnapshot   *xgo.Project
 	analysisRevision   uint64
 	pendingDiagnostics map[DocumentURI]*diagnosticRequest
@@ -70,8 +74,10 @@ type Server struct {
 }
 
 // New creates a server from a configured project and package data providers.
+// When provided, loader applies gox.mod from the file provider.
 func New(
 	proj *xgo.Project,
+	loader *config.ModuleLoader,
 	replier MessageReplier,
 	fileMapGetter FileMapGetter,
 	scheduler Scheduler,
@@ -100,6 +106,7 @@ func New(
 		cancel:           cancel,
 		workspaceRootURI: "file:///",
 		workspaceRootFS:  proj,
+		moduleLoader:     loader,
 		replier:          replier,
 		analyzers:        initAnalyzers(true),
 		fileMapGetter:    fileMapGetter,

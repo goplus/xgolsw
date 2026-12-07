@@ -17,8 +17,119 @@ import (
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/gcexportdata"
 )
+
+func TestGenerateModuleData(t *testing.T) {
+	const modPath = "example.com/framework/v2"
+	const goxMod = "project main.actor App " + modPath + "\nclass -embed *.actor Item\n"
+	t.Chdir(t.TempDir())
+	t.Setenv("GOFLAGS", "")
+	require.NoError(t, os.MkdirAll("framework/work", 0o755))
+	for name, contents := range map[string]string{
+		"go.mod": "module example.com/host\n\ngo 1.26.0\n" +
+			"require " + modPath + " v2.0.0\nreplace " + modPath + " => ./framework\n",
+		"main.go":                "package main\n\nimport (\n_ \"" + modPath + "\"\n_ \"" + modPath + "/work\"\n)\n",
+		"framework/go.mod":       "module " + modPath + "\n\ngo 1.26.0\n",
+		"framework/gox.mod":      goxMod,
+		"framework/framework.go": "package framework\ntype App struct{}\ntype Item struct{}\n",
+		"framework/work/work.go": "package work\nconst Value = 1\n",
+	} {
+		require.NoError(t, os.WriteFile(name, []byte(contents), 0o644))
+	}
+
+	checkArchive := func(t *testing.T) {
+		t.Helper()
+		output := filepath.Join(t.TempDir(), "pkgdata.zip")
+		require.NoError(t, generate([]string{modPath + "/work", modPath}, output))
+		zr, err := zip.OpenReader(output)
+		require.NoError(t, err)
+		t.Cleanup(func() { require.NoError(t, zr.Close()) })
+		require.Len(t, zr.File, 6)
+		assert.Equal(t, modPath+"\n", string(readGeneratedFile(t, zr, "modules/"+modPath+"/module")))
+		assert.Equal(t, goxMod, string(readGeneratedFile(t, zr, "modules/"+modPath+"/gox.mod")))
+	}
+
+	t.Run("Module", checkArchive)
+
+	t.Run("Vendor", func(t *testing.T) {
+		_, err := execGo("mod", "vendor")
+		require.NoError(t, err)
+		t.Setenv("GOFLAGS", "-mod=vendor")
+		checkArchive(t)
+	})
+}
+
+func TestVendoredModuleDir(t *testing.T) {
+	const modulePath = "example.com/framework/v2"
+	root := filepath.Join(t.TempDir(), "vendor", filepath.FromSlash(modulePath))
+	for _, tt := range []struct {
+		name    string
+		pkgPath string
+		pkgDir  string
+		want    string
+	}{
+		{name: "ModuleRoot", pkgPath: modulePath, pkgDir: root, want: root},
+		{name: "NestedPackage", pkgPath: modulePath + "/work/actor", pkgDir: filepath.Join(root, "work", "actor"), want: root},
+		{name: "DifferentModule", pkgPath: modulePath + "extra/work", pkgDir: root},
+		{name: "MissingPackageDirectory", pkgPath: modulePath + "/work"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Equal(t, tt.want, vendoredModuleDir(modulePath, tt.pkgPath, tt.pkgDir))
+		})
+	}
+}
+
+func TestWriteModuleData(t *testing.T) {
+	const modPath = "example.com/framework"
+	root := t.TempDir()
+	const goxMod = "project main.actor App " + modPath + "\n"
+	require.NoError(t, os.WriteFile(filepath.Join(root, "gox.mod"), []byte(goxMod), 0o644))
+	for _, tt := range []struct {
+		name       string
+		info       goListModule
+		wantOrigin string
+		wantGoxMod string
+	}{
+		{
+			name: "VersionedReplacement",
+			info: goListModule{
+				Path:    modPath,
+				Version: "v1.0.0",
+				Dir:     root,
+				Replace: &module.Version{Path: "example.com/fork", Version: "v1.1.0"},
+			},
+			wantOrigin: "example.com/fork@v1.1.0\n",
+			wantGoxMod: goxMod,
+		},
+		{
+			name:       "WithoutSourceDirectory",
+			info:       goListModule{Path: modPath, Version: "v1.0.0"},
+			wantOrigin: modPath + "@v1.0.0\n",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			writer := zip.NewWriter(&buf)
+			require.NoError(t, writeModuleData(writer, &tt.info))
+			require.NoError(t, writer.Close())
+
+			archive, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
+			require.NoError(t, err)
+			origin, err := fs.ReadFile(archive, "modules/"+modPath+"/module")
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantOrigin, string(origin))
+			contents, err := fs.ReadFile(archive, "modules/"+modPath+"/gox.mod")
+			if tt.wantGoxMod == "" {
+				assert.ErrorIs(t, err, fs.ErrNotExist)
+			} else {
+				require.NoError(t, err)
+				assert.Equal(t, tt.wantGoxMod, string(contents))
+			}
+		})
+	}
+}
 
 func TestGenerate(t *testing.T) {
 	for _, tt := range []struct {
@@ -99,7 +210,8 @@ func (r Record) Backend() string { return Mode }
 			zr, err := zip.OpenReader(outputFile)
 			require.NoError(t, err)
 			t.Cleanup(func() { require.NoError(t, zr.Close()) })
-			require.Len(t, zr.File, 2)
+			require.Len(t, zr.File, 3)
+			assert.Equal(t, pkgPath+"\n", string(readGeneratedFile(t, zr, "modules/"+pkgPath+"/module")))
 
 			data := readGeneratedFile(t, zr, pkgPath+".pkgexport")
 			pkg, err := gcexportdata.Read(bytes.NewReader(data), token.NewFileSet(), make(map[string]*gotypes.Package), pkgPath)
@@ -170,7 +282,8 @@ func (r Record) Backend() string { return Mode }
 		zr, err := zip.OpenReader("pkgdata.zip")
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, zr.Close()) })
-		require.Len(t, zr.File, 2)
+		require.Len(t, zr.File, 3)
+		assert.Equal(t, testframework.PkgPath+"\n", string(readGeneratedFile(t, zr, "modules/"+testframework.PkgPath+"/module")))
 
 		data := readGeneratedFile(t, zr, testframework.PkgPath+".pkgexport")
 		pkg, err := gcexportdata.Read(bytes.NewReader(data), token.NewFileSet(), make(map[string]*gotypes.Package), testframework.PkgPath)
@@ -293,6 +406,20 @@ func (r Record) Backend() string { return Mode }
 		require.NoError(t, err)
 		t.Cleanup(func() { require.NoError(t, zr.Close()) })
 		assert.Empty(t, zr.File)
+	})
+
+	t.Run("UnreadableModuleConfiguration", func(t *testing.T) {
+		t.Chdir(t.TempDir())
+		require.NoError(t, os.WriteFile("go.mod", []byte("module example.com/unreadable\n\ngo 1.26.0\n"), 0o644))
+		require.NoError(t, os.WriteFile("fixture.go", []byte("package unreadable\nconst Value = 1\n"), 0o644))
+		require.NoError(t, os.Mkdir("gox.mod", 0o755))
+
+		err := generate([]string{"."}, "pkgdata.zip")
+		require.ErrorContains(t, err, "failed to archive module \"example.com/unreadable\"")
+		var pathErr *fs.PathError
+		require.ErrorAs(t, err, &pathErr)
+		assert.Equal(t, "gox.mod", filepath.Base(pathErr.Path))
+		assert.NoFileExists(t, "pkgdata.zip")
 	})
 
 	t.Run("MissingOutputDirectory", func(t *testing.T) {

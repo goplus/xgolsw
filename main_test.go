@@ -29,8 +29,14 @@ func TestParseServerOptions(t *testing.T) {
 		{"Null", nil, "options must be an object"},
 		{"Array", []any{}, "options must be an object"},
 		{"String", "", "options must be an object"},
-		{"NullFrameworkConfig", map[string]any{"classFrameworkConfig": nil}, "classFrameworkConfig must be a string"},
-		{"NumberFrameworkConfig", map[string]any{"classFrameworkConfig": 1}, "classFrameworkConfig must be a string"},
+		{
+			"RemovedFrameworkConfig",
+			map[string]any{"classFrameworkConfig": "project main.actor App example.com/framework\n"},
+			"classFrameworkConfig has been removed. Use classFrameworkModules for dependencies and a root gox.mod for workspace declarations",
+		},
+		{"NullFrameworkModules", map[string]any{"classFrameworkModules": nil}, "classFrameworkModules must be an array of strings"},
+		{"StringFrameworkModules", map[string]any{"classFrameworkModules": testframework.PkgPath}, "classFrameworkModules must be an array of strings"},
+		{"InvalidFrameworkModule", map[string]any{"classFrameworkModules": []any{testframework.PkgPath, 1}}, "classFrameworkModules[1] must be a string"},
 		{"NullArchive", map[string]any{"pkgDataZip": nil}, "pkgDataZip must be a Uint8Array"},
 		{"ArrayArchive", map[string]any{"pkgDataZip": []any{}}, "pkgDataZip must be a Uint8Array"},
 	} {
@@ -42,15 +48,16 @@ func TestParseServerOptions(t *testing.T) {
 	t.Run("Omitted", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
+		assert.Empty(t, options.ClassFrameworkModules)
 		assert.Nil(t, options.PkgData)
 	})
 	t.Run("ExplicitEmpty", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{
-			"classFrameworkConfig": "", "pkgDataZip": js.Global().Get("Uint8Array").New(0),
+			"classFrameworkModules": []any{},
+			"pkgDataZip":            js.Global().Get("Uint8Array").New(0),
 		}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
+		assert.Empty(t, options.ClassFrameworkModules)
 		require.NotNil(t, options.PkgData)
 		packages, err := options.PkgData.ListPkgs()
 		require.NoError(t, err)
@@ -84,7 +91,6 @@ func TestNewXGoLanguageServer(t *testing.T) {
 		{"InvalidProvider", []js.Value{js.Null(), reply.Value}, "filesProvider argument must be a function"},
 		{"InvalidReply", []js.Value{provider.Value, js.Null()}, "messageReplier argument must be a function"},
 		{"InvalidOptions", []js.Value{provider.Value, reply.Value, js.Null()}, "options must be an object"},
-		{"InvalidFrameworkConfig", []js.Value{provider.Value, reply.Value, js.ValueOf(map[string]any{"classFrameworkConfig": "project"})}, "invalid class framework configuration"},
 		{"InvalidArchive", []js.Value{provider.Value, reply.Value, js.ValueOf(map[string]any{"pkgDataZip": js.Global().Get("Uint8Array").New(1)})}, "invalid package data"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -110,15 +116,13 @@ func TestXGoLanguageServerInstanceConfiguration(t *testing.T) {
 	plain, plainReplies := newTestServer(t, "main.xgo", `var Count = 1
 Count = 2
 `, map[string]any{
-		"classFrameworkConfig": "", "pkgDataZip": data,
+		"pkgDataZip": data,
 	})
 	framework, frameworkReplies := newTestServer(t, "main.actor", `onStart => {
     measure 1
 }
 `, map[string]any{
-		"classFrameworkConfig": `project main.actor App example.com/framework
-class -embed *.actor Item
-`, "pkgDataZip": data,
+		"classFrameworkModules": []any{testframework.PkgPath}, "pkgDataZip": data,
 	})
 	// Mutate caller-owned data before lazy imports exercise instance ownership.
 	data.Call("fill", 0)
@@ -147,10 +151,10 @@ func TestXGoLanguageServerCodeAction(t *testing.T) {
 	archive := testframework.NewPkgDataZip(t)
 	data := js.Global().Get("Uint8Array").New(len(archive))
 	js.CopyBytesToJS(data, archive)
-	handle, replies := newTestServer(t, "main.actor", source, map[string]any{
-		"classFrameworkConfig": "project main.actor App example.com/framework\nclass -embed *.actor Item\n",
-		"pkgDataZip":           data,
-	})
+	handle, replies := newTestServerWithFiles(t, map[string]string{
+		"main.actor": source,
+		"gox.mod":    "project main.actor App example.com/framework\nclass -embed *.actor Item\n",
+	}, map[string]any{"pkgDataZip": data})
 	initialized := callTestServer(t, handle, replies, "initialize", map[string]any{
 		"capabilities": map[string]any{
 			"workspace": map[string]any{"workspaceEdit": map[string]any{"documentChanges": true}},
@@ -225,11 +229,18 @@ func TestXGoLanguageServerCodeAction(t *testing.T) {
 
 func newTestServer(t *testing.T, filename, source string, options map[string]any) (js.Value, <-chan js.Value) {
 	t.Helper()
-	content := js.Global().Get("Uint8Array").New(len(source))
-	js.CopyBytesToJS(content, []byte(source))
-	provider := js.FuncOf(func(js.Value, []js.Value) any {
-		return map[string]any{filename: map[string]any{"content": content, "modTime": 0}}
-	})
+	return newTestServerWithFiles(t, map[string]string{filename: source}, options)
+}
+
+func newTestServerWithFiles(t *testing.T, files map[string]string, options map[string]any) (js.Value, <-chan js.Value) {
+	t.Helper()
+	provided := make(map[string]any, len(files))
+	for filename, source := range files {
+		content := js.Global().Get("Uint8Array").New(len(source))
+		js.CopyBytesToJS(content, []byte(source))
+		provided[filename] = map[string]any{"content": content, "modTime": 0}
+	}
+	provider := js.FuncOf(func(js.Value, []js.Value) any { return provided })
 	responses := make(chan js.Value, 16)
 	reply := js.FuncOf(func(_ js.Value, args []js.Value) any {
 		if !args[0].Get("id").IsUndefined() {
@@ -427,7 +438,7 @@ func TestXGoLanguageServerReadFiles(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringConversion", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		content := js.Global().Get("Uint8Array").New(1)
@@ -471,7 +482,7 @@ func TestXGoLanguageServerLineEndings(t *testing.T) {
 			data := js.Global().Get("Uint8Array").New(len(archive))
 			js.CopyBytesToJS(data, archive)
 			source := "var First = 1;" + tt.first + "var Count = 2;" + tt.second + "echo Count;" + tt.last
-			handle, replies := newTestServer(t, "main.xgo", source, map[string]any{"classFrameworkConfig": "", "pkgDataZip": data})
+			handle, replies := newTestServer(t, "main.xgo", source, map[string]any{"pkgDataZip": data})
 			callTestServer(t, handle, replies, "initialize", map[string]any{"capabilities": map[string]any{}})
 			handle.Call("handleMessage", js.ValueOf(map[string]any{
 				"jsonrpc": "2.0", "method": "textDocument/didOpen", "params": map[string]any{
@@ -853,7 +864,7 @@ func interceptJSONParse(t *testing.T, beforeParse func()) {
 
 func TestXGoLanguageServerDispose(t *testing.T) {
 	t.Run("CopiedCallbackRevoked", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		var calls int
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			calls++
@@ -873,7 +884,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			name = "DisposeDuringProviderError"
 		}
 		t.Run(name, func(t *testing.T) {
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			t.Cleanup(func() { value.Call("dispose") })
 			body := `throw new Error("provider failed")`
@@ -892,7 +903,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	}
 
 	t.Run("GoPanicAfterDisposal", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			value.Call("dispose")
@@ -915,7 +926,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringReplyError", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		callback := js.Global().Get("Function").New("dispose", `dispose(); throw new Error("reply failed")`)
@@ -950,7 +961,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 		create := func() (js.Value, weak.Pointer[XGoLanguageServer]) {
 			t.Helper()
 
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			pointer := weak.Make(s)
 			value.Call("dispose")
@@ -1015,7 +1026,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			{name: "ResponseResult", message: response, disposeAt: 2},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 				value := s.jsValue()
 				t.Cleanup(func() { value.Call("dispose") })
 				reply := js.FuncOf(func(_ js.Value, _ []js.Value) any {

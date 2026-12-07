@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"maps"
 
+	"github.com/goplus/xgolsw/internal/config"
 	"github.com/goplus/xgolsw/jsonrpc2"
 	"github.com/goplus/xgolsw/protocol"
 	"github.com/goplus/xgolsw/xgo"
@@ -87,7 +88,7 @@ func (s *Server) didSave(params *DidSaveTextDocumentParams) error {
 }
 
 // didClose handles the textDocument/didClose notification from the LSP client.
-// It restores provider ownership of the file and clears its diagnostics.
+// It restores provider ownership and updates the file's diagnostics.
 func (s *Server) didClose(params *DidCloseTextDocumentParams) error {
 	path, err := s.fromDocumentURI(params.TextDocument.URI)
 	if err != nil {
@@ -102,7 +103,8 @@ func (s *Server) didClose(params *DidCloseTextDocumentParams) error {
 	s.getProj().DeleteFile(path)
 	s.syncFilesLocked(files)
 	s.queueOpenDiagnosticsLocked()
-	s.queueDiagnosticsLocked(s.toDocumentURI(path), &diagnosticRequest{clear: true})
+	clearDiagnostics := path != config.GoxModPath || s.goxModDiagnostic == nil
+	s.queueDiagnosticsLocked(s.toDocumentURI(path), &diagnosticRequest{clear: clearDiagnostics})
 	return nil
 }
 
@@ -154,18 +156,14 @@ func (s *Server) publishPendingDiagnostics() {
 		pending := maps.Clone(s.pendingDiagnostics)
 		revision := s.getProj().Revision()
 		proj := s.projectSnapshotLocked()
+		goxModDiagnostic := s.goxModDiagnostic
 		s.projectMu.Unlock()
 
 		for uri, request := range pending {
 			var diagnostics []Diagnostic
 			var err error
 			if !request.clear {
-				// Diagnostics are cached per snapshot and reused across documents.
-				var result *diagnosticResult
-				result, err = s.diagnosticsAt(proj)
-				if err == nil {
-					diagnostics = result.diagnostics[uri]
-				}
+				diagnostics, err = s.documentDiagnostics(proj, uri, goxModDiagnostic)
 			}
 			s.projectMu.Lock()
 			// Discard superseded requests and results invalidated by edits to any source file.
@@ -267,5 +265,8 @@ func (s *Server) putDocumentFileLocked(path string, file *xgo.File) {
 	proj.PutFile(path, file)
 	if _, open := s.openFiles[path]; open {
 		s.openFiles[path] = file
+	}
+	if path == config.GoxModPath {
+		s.syncGoxModLocked()
 	}
 }

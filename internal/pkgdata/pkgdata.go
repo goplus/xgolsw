@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"path"
 	"slices"
 	"strings"
 	"sync"
 
 	"github.com/goplus/xgolsw/pkgdoc"
+	"golang.org/x/mod/module"
 )
 
 //go:generate sh -c "GOTOOLCHAIN=\"go$(go list -m -f '{{.GoVersion}}')\" go tool pkgdatagen"
@@ -84,6 +86,34 @@ func listPkgs(zr *zip.Reader) []string {
 		}
 	}
 	return pkgs
+}
+
+// ReadGoxMod returns the diagnostic filename and contents of a module's gox.mod.
+// A module record in the custom archive takes precedence over an embedded record.
+func (d *Data) ReadGoxMod(modulePath string) (string, []byte, error) {
+	if err := module.CheckImportPath(modulePath); err != nil {
+		return "", nil, err
+	}
+	dir := path.Join("modules", modulePath)
+	for _, archive := range []*zip.Reader{d.custom, d.base} {
+		if archive == nil {
+			continue
+		}
+		origin, err := fs.ReadFile(archive, path.Join(dir, "module"))
+		if errors.Is(err, fs.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return "", nil, err
+		}
+		name := strings.TrimSuffix(string(origin), "\n") + "/gox.mod"
+		contents, err := fs.ReadFile(archive, path.Join(dir, "gox.mod"))
+		if err != nil {
+			return "", nil, fmt.Errorf("failed to read %s: %w", name, err)
+		}
+		return name, contents, nil
+	}
+	return "", nil, fmt.Errorf("failed to find module %q: %w", modulePath, fs.ErrNotExist)
 }
 
 // OpenExport opens a package export file.

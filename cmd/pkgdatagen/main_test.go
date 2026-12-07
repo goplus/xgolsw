@@ -25,6 +25,7 @@ func TestPkgDataGen(t *testing.T) {
 		name       string
 		args       []string
 		pkgPaths   []string
+		modules    []string
 		outputFile string
 	}{
 		{name: "NoDefaultsEmpty", args: []string{"-no-defaults"}},
@@ -34,7 +35,8 @@ func TestPkgDataGen(t *testing.T) {
 		},
 		{
 			name: "DefaultsWithAdditionalPackages", args: []string{"builtin", "math/rand/v2", "math/rand/v2"},
-			pkgPaths: append(slices.Clone(defaultPkgPaths), "math/rand/v2"), outputFile: "defaults.zip",
+			pkgPaths: append(slices.Clone(defaultPkgPaths), "math/rand/v2"),
+			modules:  []string{"github.com/qiniu/x"}, outputFile: "defaults.zip",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
@@ -67,6 +69,9 @@ func TestPkgDataGen(t *testing.T) {
 					want = append(want, pkgPath+".pkgexport")
 				}
 				want = append(want, pkgPath+".pkgdoc")
+			}
+			for _, mod := range tt.modules {
+				want = append(want, "modules/"+mod+"/module")
 			}
 			assert.ElementsMatch(t, want, names)
 		})

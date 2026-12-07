@@ -11,7 +11,7 @@ import (
 )
 
 func TestNewProjectEmbeddedPkgData(t *testing.T) {
-	project, data, err := NewProject(map[string]*xgo.File{
+	project, data, _, err := NewProject(map[string]*xgo.File{
 		"main.xgo": {Content: []byte(`import "strings"
 var Text = strings.ToUpper("hello")
 `)},
