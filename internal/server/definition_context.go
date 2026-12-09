@@ -396,6 +396,9 @@ func (r *definitionContext) importDocumentationAtPosition(typeInfo *types.Info, 
 				continue
 			}
 		}
+		if r.proj.IsUnsupportedImport(path) {
+			continue
+		}
 		pkgDoc, err := r.lookupPkgDoc(path)
 		if err != nil {
 			continue

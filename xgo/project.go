@@ -75,10 +75,11 @@ type Project struct {
 	Importer gotypes.Importer
 	Fset     *token.FileSet
 
-	mu            sync.RWMutex
-	module        *Module
-	files         map[string]*File
-	filesSnapshot atomic.Pointer[map[string]*File] // Immutable snapshot for lock-free file reads.
+	mu                 sync.RWMutex
+	module             *Module
+	unsupportedImports []string // Immutable once assigned.
+	files              map[string]*File
+	filesSnapshot      atomic.Pointer[map[string]*File] // Immutable snapshot for lock-free file reads.
 
 	// astMu serializes package initialization and type checking across snapshots
 	// sharing an importer. It also excludes documentation reads while the compiler
@@ -141,17 +142,18 @@ func (p *Project) Snapshot() *Project {
 	defer p.mu.Unlock()
 
 	proj := &Project{
-		PkgPath:           p.PkgPath,
-		module:            p.module,
-		Importer:          p.Importer,
-		Fset:              p.Fset,
-		files:             maps.Clone(p.files),
-		astMu:             p.astMu,
-		cacheBuilders:     maps.Clone(p.cacheBuilders),
-		caches:            maps.Clone(p.caches),
-		sourceRevision:    p.sourceRevision,
-		fileCacheBuilders: maps.Clone(p.fileCacheBuilders),
-		fileCaches:        maps.Clone(p.fileCaches),
+		PkgPath:            p.PkgPath,
+		module:             p.module,
+		unsupportedImports: p.unsupportedImports,
+		Importer:           p.Importer,
+		Fset:               p.Fset,
+		files:              maps.Clone(p.files),
+		astMu:              p.astMu,
+		cacheBuilders:      maps.Clone(p.cacheBuilders),
+		caches:             maps.Clone(p.caches),
+		sourceRevision:     p.sourceRevision,
+		fileCacheBuilders:  maps.Clone(p.fileCacheBuilders),
+		fileCaches:         maps.Clone(p.fileCaches),
 	}
 	if _, typeChecking := p.cacheBuilders[typeInfoCacheKind{}]; typeChecking {
 		for key := range p.fileCaches {
@@ -188,17 +190,18 @@ func (p *Project) Fork() *Project {
 	p.mu.RLock()
 	defer p.mu.RUnlock()
 	proj := &Project{
-		PkgPath:           p.PkgPath,
-		Importer:          p.Importer,
-		Fset:              token.NewFileSet(),
-		module:            p.module,
-		files:             maps.Clone(p.files),
-		astMu:             p.astMu,
-		cacheBuilders:     maps.Clone(p.cacheBuilders),
-		caches:            make(map[CacheKind]dataOrErr),
-		sourceRevision:    p.sourceRevision,
-		fileCacheBuilders: maps.Clone(p.fileCacheBuilders),
-		fileCaches:        make(map[fileCacheKey]dataOrErr),
+		PkgPath:            p.PkgPath,
+		Importer:           p.Importer,
+		Fset:               token.NewFileSet(),
+		module:             p.module,
+		unsupportedImports: p.unsupportedImports,
+		files:              maps.Clone(p.files),
+		astMu:              p.astMu,
+		cacheBuilders:      maps.Clone(p.cacheBuilders),
+		caches:             make(map[CacheKind]dataOrErr),
+		sourceRevision:     p.sourceRevision,
+		fileCacheBuilders:  maps.Clone(p.fileCacheBuilders),
+		fileCaches:         make(map[fileCacheKey]dataOrErr),
 	}
 	proj.filesSnapshot.Store(p.filesSnapshot.Load())
 	return proj

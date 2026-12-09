@@ -31,6 +31,9 @@ func TestParseServerOptions(t *testing.T) {
 		{"String", "", "options must be an object"},
 		{"NullFrameworkConfig", map[string]any{"classFrameworkConfig": nil}, "classFrameworkConfig must be a string"},
 		{"NumberFrameworkConfig", map[string]any{"classFrameworkConfig": 1}, "classFrameworkConfig must be a string"},
+		{"NullUnsupportedImports", map[string]any{"unsupportedImports": nil}, "unsupportedImports must be a string array"},
+		{"StringUnsupportedImports", map[string]any{"unsupportedImports": "net/http"}, "unsupportedImports must be a string array"},
+		{"NonStringImport", map[string]any{"unsupportedImports": []any{"net/http", 1}}, "unsupportedImports must be a string array"},
 		{"NullArchive", map[string]any{"pkgDataZip": nil}, "pkgDataZip must be a Uint8Array"},
 		{"ArrayArchive", map[string]any{"pkgDataZip": []any{}}, "pkgDataZip must be a Uint8Array"},
 	} {
@@ -55,6 +58,13 @@ func TestParseServerOptions(t *testing.T) {
 		packages, err := options.PkgData.ListPkgs()
 		require.NoError(t, err)
 		assert.NotContains(t, packages, testframework.PkgPath)
+	})
+	t.Run("CopiesImportPaths", func(t *testing.T) {
+		paths := js.ValueOf([]any{"net/http", "syscall/js"})
+		options, err := parseServerOptions(js.ValueOf(map[string]any{"unsupportedImports": paths}))
+		require.NoError(t, err)
+		paths.SetIndex(0, "fmt")
+		assert.Equal(t, []string{"net/http", "syscall/js"}, options.UnsupportedImports)
 	})
 	t.Run("CopiesBytes", func(t *testing.T) {
 		archive := testframework.NewPkgDataZip(t)

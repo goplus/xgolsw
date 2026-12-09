@@ -178,10 +178,19 @@ func checkProjectTypes(proj *Project, astPkg *ast.Package, module *Module, recor
 		errs.Add(checker.Files(nil))
 		return errs, false
 	}
+	var restrictedImportErrors errors.List
+	var originalFiles map[*ast.File]*ast.File
 	files := make(map[string]*ast.File, len(astPkg.Files))
 	for _, file := range astPkg.Files {
 		if physical := proj.Fset.File(file.Pos()); physical != nil {
-			files[physical.Name()] = file
+			input := proj.fileForTypeCheck(file, &restrictedImportErrors)
+			if input != file {
+				if originalFiles == nil {
+					originalFiles = make(map[*ast.File]*ast.File)
+				}
+				originalFiles[input] = file
+			}
+			files[physical.Name()] = input
 		}
 	}
 	compiled, err := cl.NewPackage(pkg.Path(), &ast.Package{Name: astPkg.Name, Files: files}, &cl.Config{
@@ -197,7 +206,14 @@ func checkProjectTypes(proj *Project, astPkg *ast.Package, module *Module, recor
 	if compiled != nil {
 		recorder.info.Builtins = compiled.Builtin().Types
 	}
-	return typeCheckDiagnostics(proj.Fset, recorder.info, err)
+	for input, original := range originalFiles {
+		// Keep file scopes keyed by the source AST used by editor features.
+		recorder.info.Scopes[original] = recorder.info.Scopes[input]
+		delete(recorder.info.Scopes, input)
+		original.Decls = append(original.Decls, input.Decls[len(original.Decls):]...)
+	}
+	diagnostics, importFailed := typeCheckDiagnostics(proj.Fset, recorder.info, err)
+	return append(restrictedImportErrors, diagnostics...), importFailed
 }
 
 // typeCheckDiagnostics normalizes checker errors and reports whether any imports
