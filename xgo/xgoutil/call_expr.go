@@ -363,8 +363,10 @@ func ResolveCallableSignatureForCall(info *types.Info, expr *ast.CallExpr, obj g
 
 // ResolveCallExprSignature resolves the call signature and source-visible
 // parameters for expr. The function identifies the resolved implementation,
-// including selected overloads and reconstructed static members. It is nil
-// for calls through function values.
+// including selected overloads and reconstructed static members. It is nil for
+// calls through function values and compiler builtins without a Func object.
+// For builtin methods with documented signatures, sig describes the source call
+// and fun, if present, identifies the lowered implementation.
 func ResolveCallExprSignature(typeInfo *types.Info, expr *ast.CallExpr) (fun *gotypes.Func, sig *gotypes.Signature, params *gotypes.Tuple) {
 	if typeInfo == nil || expr == nil {
 		return nil, nil, nil
@@ -372,6 +374,9 @@ func ResolveCallExprSignature(typeInfo *types.Info, expr *ast.CallExpr) (fun *go
 
 	ident := callExprCallableIdent(typeInfo, expr)
 	fun, _ = typeInfo.ObjectOf(ident).(*gotypes.Func)
+	if sig := typeInfo.BuiltinMethodSignatures[expr]; sig != nil {
+		return fun, sig, sig.Params()
+	}
 	if fun != nil {
 		sig, params = ResolveFuncSignatureForCall(typeInfo, expr, fun)
 		if sig != nil {

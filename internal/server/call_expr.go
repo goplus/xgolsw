@@ -169,6 +169,10 @@ func (o callOverload) expandsCallResults(info *types.Info, call *ast.CallExpr) b
 	if _, bound := xgoutil.CallExprTemplateReceiver(info, call, o.function(), o.signature, o.params); bound {
 		return false
 	}
+	// Builtin methods also insert a receiver before the written argument.
+	if info.BuiltinMethodSignatures[call] != nil {
+		return false
+	}
 	if _, autoclosure := xgoutil.AutoclosureParamResultType(o.params.At(0)); autoclosure {
 		return false
 	}
