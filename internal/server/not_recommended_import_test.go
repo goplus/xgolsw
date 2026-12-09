@@ -253,16 +253,30 @@ const XGoo__XGos_Record_ApplyStatic = "XGot_Record_ApplyVariable"
 func ApplyPairValues(first string, second int) int { return second }
 func ApplyFlagValues(first int, second bool) int { return first }
 func ApplyTextValue(value string) int { return len(value) }
+func ApplySliceValue[T any](value []T) int { return len(value) }
+func ApplySliceElement[T any](values []T, value T) {}
+func ApplyTextWithNumbers(values []int, value string) {}
 const XGoo_ApplyPair = "ApplyPairValues"
 const XGoo_ApplyPairs = "ApplyPairValues,ApplyFlagValues"
 const XGoo_ApplyValues = "ApplyPairValues,ApplyTextValue"
+const XGoo_ApplyPairOrSlice = "ApplyPairValues,ApplySliceValue"
+const XGoo_ApplySliceOrText = "ApplySliceElement,ApplyTextWithNumbers"
 func ApplyOptionalValues(first string, __xgo_optional_value int) int { return __xgo_optional_value }
 func ApplyClosurePair(first string, __xgo_autoclosure_value func() int) int { return __xgo_autoclosure_value() }
 func ApplyVariadicValues(first string, values ...int) int { return len(values) }
 func ApplyAnyValues(values ...any) int { return len(values) }
 func ApplySamePair[T any](first, second T) T { return first }
 func ApplySameValues[T ~int](values ...T) int { return len(values) }
+func TakeNumber[T ~int](value T) int { return 0 }
+func TakeText[T ~string](value T) int { return 0 }
+func PickNumber(value int) int { return value }
+func PickText(value int) string { return "" }
+const XGoo_PickResult = "PickNumber,PickText"
+func ApplyCallbackValue[T any](value T, callback func(T) T) T { return callback(value) }
+const XGoo__XGox_ApplyTypedPair = "ApplySamePair"
+const XGoo__XGox_ApplyTypedValues = "ApplySameValues"
 func XGot_Record_ApplyTextPair(record Record, first string, second int) int { return second }
+func XGot_Record_ValueOf[T any](record Record, value T) T { return value }
 func ProvidePair() (string, int) { return "", 1 }
 //xgols:notRecommended
 func ProvideHiddenPair() (string, int) { return "", 1 }

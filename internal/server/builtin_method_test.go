@@ -112,6 +112,16 @@ func TestServerBuiltinMethodArgumentCompletion(t *testing.T) {
 			setup: "var options struct { number int; label string }\nvalue := \"text\"\n",
 			call:  "value.repeat(options.|number)",
 		},
+		{
+			name: "ArgumentCallMember",
+			setup: `type Options struct{}
+func (Options) number() int { return 2 }
+func (Options) label() string { return "text" }
+var options Options
+value := "text"
+`,
+			call: "value.replace(\"a\", \"b\", options.|number())",
+		},
 		{name: "PackageFunction", setup: "import \"strings\"\n", call: "strings.Repeat(label, |number)"},
 		{
 			name:  "Shadowed",
