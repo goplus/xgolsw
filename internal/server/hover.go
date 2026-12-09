@@ -3,6 +3,7 @@ package server
 import (
 	"fmt"
 	godoc "go/doc"
+	gotypes "go/types"
 	"strings"
 
 	"github.com/goplus/xgo/ast"
@@ -89,18 +90,24 @@ func (s *Server) textDocumentHover(params *HoverParams) (*Hover, error) {
 		return nil, nil
 	}
 	defs := ctx.definitionsForIdent(ident)
-	ctx.describeMethodExpression(typeInfo, astFile, ident, defs)
+	_, builtin := obj.(*gotypes.Builtin)
+	if len(defs) > 0 && (defs[0].Implementation != nil || builtin) {
+		s.describeHoverCallable(ctx, typeInfo, astFile, ident, defs)
+	}
 	return hoverForDefinitions(proj, defs, ident, markupKind), nil
 }
 
-// describeMethodExpression shows the parameters of an unbound selector
-// while retaining the declaration's identity and documentation.
-func (r *definitionContext) describeMethodExpression(info *types.Info, file *ast.File, ident *ast.Ident, defs []symbolDefinition) {
-	if len(defs) == 0 || defs[0].Implementation == nil {
-		return
-	}
+// describeHoverCallable presents source signatures for builtin methods and
+// unbound selectors while retaining the declaration's identity.
+func (s *Server) describeHoverCallable(ctx *definitionContext, info *types.Info, file *ast.File, ident *ast.Ident, defs []symbolDefinition) {
 	callee, selector := callableExprForIdent(file, ident)
 	if selector == nil {
+		return
+	}
+	if method, ok := lookupBuiltinMethod(info, selector, s.builtinMethods); ok {
+		sig := method.function.Signature()
+		defs[0].setOverview(ctx.functionOverview(ident.Name, sig, sig.Params(), 0))
+		defs[0].Detail = method.doc
 		return
 	}
 	if isType, _ := xgoutil.IsTypeExpr(info, selector.X); !isType {
@@ -113,7 +120,7 @@ func (r *definitionContext) describeMethodExpression(info *types.Info, file *ast
 			continue
 		}
 		if sig, params := xgoutil.ResolveCallableSignatureForCall(info, call, def.Implementation, def.parameterBinding); sig != nil {
-			def.Overview = r.functionOverview(ident.Name, sig, params, xgoutil.NormalizedCallExprTypeArgCount(def.function(), params))
+			def.Overview = ctx.functionOverview(ident.Name, sig, params, xgoutil.NormalizedCallExprTypeArgCount(def.function(), params))
 		}
 	}
 }

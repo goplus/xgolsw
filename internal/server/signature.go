@@ -59,18 +59,21 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 		funcDecorator = false
 	}
 
+	var selector *ast.SelectorExpr
 	if callExpr == nil {
 		ident := signatureHelpIdentAtPosition(typeInfo, astFile, pos)
+		if ident == nil {
+			return nil, nil
+		}
+		var callee ast.Expr
+		callee, selector = callableExprForIdent(astFile, ident)
+		callExpr = &ast.CallExpr{Fun: callee}
 		switch obj := typeInfo.ObjectOf(ident).(type) {
-		case *gotypes.Func:
-		case *gotypes.Builtin:
-			callee, _ := callableExprForIdent(astFile, ident)
-			return s.builtinMethodSignatureHelp(ctx, typeInfo, &ast.CallExpr{Fun: callee}, pos, documentationKind), nil
+		case *gotypes.Func, *gotypes.Builtin:
 		case *gotypes.Var:
 			// A property alias exposes the result type. Signature help needs
 			// the callable stored in the variable.
-			callee, _ := callableExprForIdent(astFile, ident)
-			sig, params := xgoutil.ResolveCallableSignatureForCall(typeInfo, &ast.CallExpr{Fun: callee}, obj, nil)
+			sig, params := xgoutil.ResolveCallableSignatureForCall(typeInfo, callExpr, obj, nil)
 			if sig == nil {
 				return nil, nil
 			}
@@ -81,12 +84,10 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 		default:
 			return nil, nil
 		}
-
-		callee, _ := callableExprForIdent(astFile, ident)
-		callExpr = &ast.CallExpr{Fun: callee}
+	} else {
+		selector, _ = astutil.Unparen(xgoutil.CallExprFun(callExpr)).(*ast.SelectorExpr)
 	}
-
-	if help := s.builtinMethodSignatureHelp(ctx, typeInfo, callExpr, pos, documentationKind); help != nil {
+	if help := s.builtinMethodSignatureHelp(ctx, typeInfo, callExpr, selector, pos, documentationKind); help != nil {
 		return help, nil
 	}
 	fun, sig, resolvedParams := xgoutil.ResolveCallExprSignature(typeInfo, callExpr)
@@ -135,21 +136,11 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 
 // builtinMethodSignatureHelp presents the source signature of a compiler-lowered
 // method, with parameters indexed against the written arguments.
-func (s *Server) builtinMethodSignatureHelp(ctx *definitionContext, typeInfo *types.Info, call *ast.CallExpr, pos token.Pos, kind MarkupKind) *SignatureHelp {
-	sel, ok := astutil.Unparen(xgoutil.CallExprFun(call)).(*ast.SelectorExpr)
-	if !ok {
+func (s *Server) builtinMethodSignatureHelp(ctx *definitionContext, typeInfo *types.Info, call *ast.CallExpr, sel *ast.SelectorExpr, pos token.Pos, kind MarkupKind) *SignatureHelp {
+	if sel == nil {
 		return nil
 	}
-	binding := typeInfo.ObjectOf(sel.Sel)
-	receiver := typeInfo.TypeOf(sel.X)
-	if binding == nil || !xgoutil.IsValidType(receiver) {
-		return nil
-	}
-	key := builtinMethodReceiver(receiver)
-	if key == "" {
-		return nil
-	}
-	method, ok := s.builtinMethods()[key].methodForBinding(receiver, xgoutil.MemberAliasName(sel.Sel.Name), binding)
+	method, ok := lookupBuiltinMethod(typeInfo, sel, s.builtinMethods)
 	if !ok {
 		return nil
 	}
@@ -160,8 +151,8 @@ func (s *Server) builtinMethodSignatureHelp(ctx *definitionContext, typeInfo *ty
 			ctx.signatureHelpInformation(nil, sig, params, sel.Sel.Name, method.doc, kind),
 		},
 	}
-	if params.Len() > 0 {
-		help.ActiveParameter = uint32(signatureHelpPositionalActiveParameter(typeInfo, call, pos, sig, params))
+	if active := signatureHelpActiveParameter(typeInfo, call, pos, sig, params); active >= 0 {
+		help.ActiveParameter = uint32(active)
 	}
 	return help
 }

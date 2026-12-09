@@ -6,16 +6,18 @@ import (
 
 	"github.com/goplus/gogen"
 	"github.com/goplus/xgo/ast"
+	"github.com/goplus/xgolsw/internal/analysis/ast/astutil"
 	"github.com/goplus/xgolsw/xgo"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
-// expressionTypesCacheKind identifies source expression types for a project revision.
+// expressionTypesCacheKind identifies source expression types and call
+// signatures for a project revision.
 type expressionTypesCacheKind struct{}
 
-// buildExpressionTypesCache adds implicit call results to a view of the
-// compiler's original type information.
+// buildExpressionTypesCache adds implicit call results and builtin method
+// signatures to a view of the compiler's type information.
 func buildExpressionTypesCache(proj *xgo.Project, builtinMethods func() builtinMethodTable) (any, error) {
 	proj.TypeInfo()
 	proj = proj.Snapshot()
@@ -26,6 +28,7 @@ func buildExpressionTypesCache(proj *xgo.Project, builtinMethods func() builtinM
 	astPkg, _ := proj.ASTPackage()
 	view := *info
 	view.ImplicitCallTypes = make(map[ast.Expr]gotypes.Type)
+	view.BuiltinMethodSignatures = nil
 	resolver := expressionTypeResolver{
 		proj:              proj,
 		info:              &view,
@@ -39,8 +42,8 @@ func buildExpressionTypesCache(proj *xgo.Project, builtinMethods func() builtinM
 	return &view, nil
 }
 
-// expressionTypeResolver records implicit call results while walking source
-// ancestry. Receiver resolvers are reused only while building this revision.
+// expressionTypeResolver records implicit call results and builtin method
+// signatures. Receiver resolvers are reused only while building this revision.
 type expressionTypeResolver struct {
 	proj              *xgo.Project
 	info              *types.Info
@@ -68,12 +71,30 @@ func (r *expressionTypeResolver) collect(file *ast.File) {
 			typ = r.info.ImplicitCallTypes[expr.Sel]
 		case *ast.ParenExpr:
 			typ = r.info.ImplicitCallTypes[expr.X]
+		case *ast.CallExpr:
+			r.recordBuiltinMethodSignature(expr)
 		}
 		if xgoutil.IsValidType(typ) {
 			r.info.ImplicitCallTypes[node.(ast.Expr)] = typ
 		}
 		return true
 	})
+}
+
+// recordBuiltinMethodSignature records the documented signature of a builtin call.
+func (r *expressionTypeResolver) recordBuiltinMethodSignature(call *ast.CallExpr) {
+	sel, ok := astutil.Unparen(xgoutil.CallExprFun(call)).(*ast.SelectorExpr)
+	if !ok {
+		return
+	}
+	method, ok := lookupBuiltinMethod(r.info, sel, r.builtinMethods)
+	if !ok {
+		return
+	}
+	if r.info.BuiltinMethodSignatures == nil {
+		r.info.BuiltinMethodSignatures = make(map[*ast.CallExpr]*gotypes.Signature)
+	}
+	r.info.BuiltinMethodSignatures[call] = method.function.Signature()
 }
 
 // autoPropertyType resolves a source property read without treating explicit
@@ -100,10 +121,8 @@ func (r *expressionTypeResolver) autoPropertyType(ident *ast.Ident, file *ast.Fi
 	var receiver gotypes.Type
 	if selector != nil {
 		receiver = info.TypeOf(selector.X)
-		if xgoutil.IsValidType(receiver) {
-			if result := r.builtinMethodResult(receiver, ident.Name, obj); result != nil {
-				return result
-			}
+		if result := r.builtinMethodResult(selector); result != nil {
+			return result
 		}
 	} else {
 		receiver = xgoutil.EnclosingClassReceiver(info, file, ident.Pos(), slices.Backward(parents))
@@ -144,23 +163,11 @@ func (r *expressionTypeResolver) autoPropertyType(ident *ast.Ident, file *ast.Fi
 }
 
 // builtinMethodResult recognizes the actual lowering of a builtin property.
-func (r *expressionTypeResolver) builtinMethodResult(receiver gotypes.Type, name string, obj gotypes.Object) gotypes.Type {
-	switch obj := obj.(type) {
-	case *gotypes.Builtin:
-	case *gotypes.Func:
-		if obj.Signature().Recv() != nil {
-			return nil
-		}
-	default:
-		return nil
-	}
-	key := builtinMethodReceiver(receiver)
-	if key == "" {
-		return nil
-	}
-	// Only the alias spelling can trigger an implicit builtin call.
-	method, ok := r.builtinMethods()[key].methodForBinding(receiver, name, obj)
-	if !ok {
+func (r *expressionTypeResolver) builtinMethodResult(sel *ast.SelectorExpr) gotypes.Type {
+	method, ok := lookupBuiltinMethod(r.info, sel, r.builtinMethods)
+	// The lookup normalizes the selector spelling to the alias. An implicit
+	// call requires the alias as written.
+	if !ok || method.function.Name() != sel.Sel.Name {
 		return nil
 	}
 	sig := method.function.Signature()
@@ -173,8 +180,8 @@ func (r *expressionTypeResolver) builtinMethodResult(receiver gotypes.Type, name
 	return sig.Results()
 }
 
-// expressionTypeInfo returns a read-only view with source expression value
-// types. Explicit calls and callbacks retain their callable signatures.
+// expressionTypeInfo returns a read-only view with source expression types and
+// call signatures.
 func expressionTypeInfo(proj *xgo.Project) (*types.Info, error) {
 	data, err := proj.Cache(expressionTypesCacheKind{})
 	if err != nil {

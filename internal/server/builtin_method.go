@@ -11,6 +11,7 @@ import (
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgo/x/typesutil"
 	"github.com/goplus/xgolsw/xgo"
+	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
@@ -53,6 +54,32 @@ func (g builtinMethodGroup) methodForBinding(receiver gotypes.Type, name string,
 type builtinMethodTable map[string]builtinMethodGroup
 
 const builtinFileReceiverGroup = "*os.File"
+
+// lookupBuiltinMethod finds the documented method selected on a source value.
+func lookupBuiltinMethod(info *types.Info, sel *ast.SelectorExpr, load func() builtinMethodTable) (builtinMethod, bool) {
+	binding := info.ObjectOf(sel.Sel)
+	switch obj := binding.(type) {
+	case *gotypes.Builtin:
+	case *gotypes.Func:
+		if obj.Signature().Recv() != nil {
+			return builtinMethod{}, false
+		}
+	default:
+		return builtinMethod{}, false
+	}
+	receiver := info.TypeOf(sel.X)
+	if !xgoutil.IsValidType(receiver) {
+		return builtinMethod{}, false
+	}
+	if isType, _ := xgoutil.IsTypeExpr(info, sel.X); isType {
+		return builtinMethod{}, false
+	}
+	key := builtinMethodReceiver(receiver)
+	if key == "" {
+		return builtinMethod{}, false
+	}
+	return load()[key].methodForBinding(receiver, xgoutil.MemberAliasName(sel.Sel.Name), binding)
+}
 
 // loadBuiltinMethods checks documented calls against the configured compiler
 // and returns the valid bindings alongside any probe or compiler errors.

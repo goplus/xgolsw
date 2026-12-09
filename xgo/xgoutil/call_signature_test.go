@@ -44,6 +44,30 @@ func TestCallExprFun(t *testing.T) {
 }
 
 func TestResolveCallExprSignature(t *testing.T) {
+	t.Run("BuiltinMethod", func(t *testing.T) {
+		expr, err := parser.ParseExpr("(value.repeat)(2)")
+		require.NoError(t, err)
+		call, ok := expr.(*ast.CallExpr)
+		require.True(t, ok)
+		ident := CallExprFunIdent(call)
+		require.NotNil(t, ident)
+
+		pkg := gotypes.NewPackage("strings", "strings")
+		receiver := gotypes.NewParam(token.NoPos, pkg, "s", gotypes.Typ[gotypes.String])
+		count := gotypes.NewParam(token.NoPos, pkg, "count", gotypes.Typ[gotypes.Int])
+		result := gotypes.NewParam(token.NoPos, pkg, "", gotypes.Typ[gotypes.String])
+		lowered := gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(receiver, count), gotypes.NewTuple(result), false)
+		repeat := gotypes.NewFunc(token.NoPos, pkg, "Repeat", lowered)
+		source := gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(count), lowered.Results(), false)
+		info := newTestTypeInfo(nil, map[*ast.Ident]gotypes.Object{ident: repeat})
+		info.BuiltinMethodSignatures = map[*ast.CallExpr]*gotypes.Signature{call: source}
+
+		fun, sig, params := ResolveCallExprSignature(info, call)
+		assert.Same(t, repeat, fun)
+		assert.Same(t, source, sig)
+		assert.Same(t, source.Params(), params)
+	})
+
 	for _, tt := range []struct{ name, source string }{
 		{"Variable", "callback(1)"},
 		{"Parenthesized", "(callback)(1)"},
