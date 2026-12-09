@@ -23,14 +23,12 @@ func newSpxIntegrationTestServer(t testing.TB, files map[string][]byte) *Server 
 
 	data, err := pkgdata.NewWithEmbedded(spxIntegrationPkgDataZip)
 	require.NoError(t, err)
-	proj, data, err := config.NewProject(newFileMap(files), config.Options{
-		ClassFrameworkConfig: `project main.spx Game github.com/goplus/spx/v4 math
-class -embed *.spx SpriteImpl
-`,
-		PkgData: data,
+	proj, _, loader, err := config.NewProject(newFileMap(files), config.Options{
+		ClassFrameworkModules: []string{SpxPkgPath},
+		PkgData:               data,
 	})
 	require.NoError(t, err)
-	return New(proj, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc)
+	return New(proj, loader, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc)
 }
 
 func TestSpxIntegrationSymbols(t *testing.T) {
@@ -62,6 +60,48 @@ func TestSpxIntegrationDiagnostics(t *testing.T) {
 	report, err := s.textDocumentDiagnostic(&DocumentDiagnosticParams{TextDocument: TextDocumentIdentifier{URI: "file:///main.spx"}})
 	require.NoError(t, err)
 	assert.Equal(t, diagnostics, requireRelatedFullDocumentDiagnosticReport(t, report).Items)
+}
+
+func TestSpxIntegrationWorkspaceImports(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		modules []string
+		want    string
+	}{
+		{name: "ProjectAutoImport"},
+		{name: "DependencyTakesPrecedence", modules: []string{SpxPkgPath}, want: "undefined: words"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := pkgdata.NewWithEmbedded(spxIntegrationPkgDataZip)
+			require.NoError(t, err)
+			_, definition, err := data.ReadGoxMod(SpxPkgPath)
+			require.NoError(t, err)
+			files := map[string][]byte{
+				config.GoxModPath:   []byte(string(definition) + "\nimport words strings\n"),
+				"main.spx":          []byte("onStart => { println(words.TrimSpace(\" text \")) }\n"),
+				"assets/index.json": []byte(`{}`),
+			}
+			proj, _, loader, err := config.NewProject(nil, config.Options{
+				ClassFrameworkModules: tt.modules,
+				PkgData:               data,
+			})
+			require.NoError(t, err)
+			s := New(proj, loader, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc)
+			t.Cleanup(s.Close)
+
+			report, err := s.textDocumentDiagnostic(&DocumentDiagnosticParams{
+				TextDocument: TextDocumentIdentifier{URI: "file:///main.spx"},
+			})
+			require.NoError(t, err)
+			items := requireRelatedFullDocumentDiagnosticReport(t, report).Items
+			if tt.want == "" {
+				assert.Empty(t, items)
+			} else {
+				require.Len(t, items, 1)
+				assert.Contains(t, items[0].Message, tt.want)
+			}
+		})
+	}
 }
 
 func TestSpxIntegrationSpriteRename(t *testing.T) {

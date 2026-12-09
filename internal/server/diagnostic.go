@@ -5,9 +5,11 @@ import (
 	"fmt"
 	"io/fs"
 	"iter"
+	"maps"
 	"slices"
 	"sync"
 
+	"github.com/goplus/mod/modfile"
 	"github.com/goplus/xgo/ast"
 	"github.com/goplus/xgo/scanner"
 	"github.com/goplus/xgo/token"
@@ -15,10 +17,12 @@ import (
 	"github.com/goplus/xgolsw/internal/analysis/ast/inspector"
 	"github.com/goplus/xgolsw/internal/analysis/passes/inspect"
 	"github.com/goplus/xgolsw/internal/analysis/protocol"
+	"github.com/goplus/xgolsw/internal/config"
 	"github.com/goplus/xgolsw/xgo"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 	xerrors "github.com/qiniu/x/errors"
+	gomodfile "golang.org/x/mod/modfile"
 )
 
 // diagnosticResult contains diagnostic messages for project documents.
@@ -226,6 +230,36 @@ func diagnosticRange(proj *xgo.Project, pos, end token.Pos) (Range, bool) {
 	}, true
 }
 
+// newGoxModDiagnostic reports a module parse error at its first available position.
+func newGoxModDiagnostic(file *xgo.File, err error) *Diagnostic {
+	var offset int
+	if list, ok := errors.AsType[modfile.ErrorList](err); ok {
+		if parseErr, ok := errors.AsType[*modfile.Error](list[0]); ok {
+			offset = parseErr.Pos.Byte
+		}
+	} else if list, ok := errors.AsType[gomodfile.ErrorList](err); ok {
+		offset = list[0].Pos.Byte
+	}
+	pos := positionForOffset(file.Content, xgoutil.LineOffsets(file.Content), offset)
+	return &Diagnostic{
+		Severity: SeverityError,
+		Range:    Range{Start: pos, End: pos},
+		Message:  xerrors.Summary(err),
+	}
+}
+
+// documentDiagnostics returns the diagnostics for a document in the given snapshot.
+func (s *Server) documentDiagnostics(proj *xgo.Project, uri DocumentURI, goxModDiagnostic *Diagnostic) ([]Diagnostic, error) {
+	if goxModDiagnostic != nil && uri == s.toDocumentURI(config.GoxModPath) {
+		return []Diagnostic{*goxModDiagnostic}, nil
+	}
+	result, err := s.diagnosticsAt(proj)
+	if err != nil {
+		return nil, err
+	}
+	return result.diagnostics[uri], nil
+}
+
 // textDocumentDiagnostic returns a full diagnostic report for the requested document.
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#textDocument_diagnostic
@@ -234,7 +268,8 @@ func (s *Server) textDocumentDiagnostic(params *DocumentDiagnosticParams) (*Docu
 	if err != nil {
 		return nil, err
 	}
-	result, err := s.diagnosticsAt(s.requestProject())
+	proj, goxModDiagnostic := s.syncProjectSnapshot()
+	diagnostics, err := s.documentDiagnostics(proj, s.toDocumentURI(path), goxModDiagnostic)
 	if err != nil {
 		return nil, err
 	}
@@ -242,7 +277,7 @@ func (s *Server) textDocumentDiagnostic(params *DocumentDiagnosticParams) (*Docu
 	return &DocumentDiagnosticReport{Value: RelatedFullDocumentDiagnosticReport{
 		FullDocumentDiagnosticReport: FullDocumentDiagnosticReport{
 			Kind:  string(DiagnosticFull),
-			Items: append([]Diagnostic{}, result.diagnostics[s.toDocumentURI(path)]...),
+			Items: append([]Diagnostic{}, diagnostics...),
 		},
 	}}, nil
 }
@@ -251,13 +286,20 @@ func (s *Server) textDocumentDiagnostic(params *DocumentDiagnosticParams) (*Docu
 //
 // See https://microsoft.github.io/language-server-protocol/specifications/lsp/3.18/specification#workspace_diagnostic
 func (s *Server) workspaceDiagnostic(params *WorkspaceDiagnosticParams) (*WorkspaceDiagnosticReport, error) {
-	result, err := s.diagnosticsAt(s.requestProject())
+	proj, goxModDiagnostic := s.syncProjectSnapshot()
+	result, err := s.diagnosticsAt(proj)
 	if err != nil {
 		return nil, err
 	}
 
-	items := make([]WorkspaceDocumentDiagnosticReport, 0, len(result.diagnostics))
-	for uri, diagnostics := range result.diagnostics {
+	byDocument := result.diagnostics
+	if goxModDiagnostic != nil {
+		byDocument = maps.Clone(byDocument)
+		byDocument[s.toDocumentURI(config.GoxModPath)] = []Diagnostic{*goxModDiagnostic}
+	}
+
+	items := make([]WorkspaceDocumentDiagnosticReport, 0, len(byDocument))
+	for uri, diagnostics := range byDocument {
 		items = append(items, WorkspaceDocumentDiagnosticReport{
 			Value: WorkspaceFullDocumentDiagnosticReport{
 				URI: uri,

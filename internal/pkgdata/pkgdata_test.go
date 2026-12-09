@@ -70,6 +70,78 @@ func TestDataListPkgs(t *testing.T) {
 	}
 }
 
+func TestDataReadGoxMod(t *testing.T) {
+	const mod = "example.com/framework"
+	const dir = "modules/" + mod + "/"
+	embedded := newPkgDataZip(t, map[string]string{
+		dir + "module":  mod + "@v1.0.0",
+		dir + "gox.mod": "embedded gox.mod",
+	})
+	for _, tt := range []struct {
+		name         string
+		custom       []byte
+		wantName     string
+		wantContents string
+	}{
+		{
+			name: "Embedded", wantName: mod + "@v1.0.0/gox.mod", wantContents: "embedded gox.mod",
+		},
+		{
+			name: "CustomOverridesEmbedded",
+			custom: newPkgDataZip(t, map[string]string{
+				dir + "module":  mod + "@v1.1.0",
+				dir + "gox.mod": "custom gox.mod",
+			}),
+			wantName: mod + "@v1.1.0/gox.mod", wantContents: "custom gox.mod",
+		},
+		{
+			name: "UnrelatedCustomModule",
+			custom: newPkgDataZip(t, map[string]string{
+				"modules/example.com/other/module": "example.com/other",
+			}),
+			wantName: mod + "@v1.0.0/gox.mod", wantContents: "embedded gox.mod",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := newData(embedded, tt.custom)
+			require.NoError(t, err)
+			name, contents, err := data.ReadGoxMod(mod)
+			require.NoError(t, err)
+			assert.Equal(t, tt.wantName, name)
+			assert.Equal(t, tt.wantContents, string(contents))
+		})
+	}
+
+	t.Run("CustomModuleWithoutGoxMod", func(t *testing.T) {
+		data, err := newData(embedded, newPkgDataZip(t, map[string]string{dir + "module": mod + "@v1.1.0"}))
+		require.NoError(t, err)
+		_, _, err = data.ReadGoxMod(mod)
+		require.ErrorIs(t, err, fs.ErrNotExist)
+		assert.ErrorContains(t, err, mod+"@v1.1.0/gox.mod")
+	})
+
+	t.Run("CorruptCustomModule", func(t *testing.T) {
+		data, err := newData(embedded, unsupportedCompressionZip(t, dir+"module"))
+		require.NoError(t, err)
+		_, _, err = data.ReadGoxMod(mod)
+		assert.ErrorIs(t, err, zip.ErrAlgorithm)
+	})
+
+	t.Run("MissingModule", func(t *testing.T) {
+		data, err := New(embedded)
+		require.NoError(t, err)
+		_, _, err = data.ReadGoxMod("example.com/missing")
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+	})
+
+	t.Run("InvalidModulePath", func(t *testing.T) {
+		data, err := New(embedded)
+		require.NoError(t, err)
+		_, _, err = data.ReadGoxMod("../framework")
+		assert.ErrorContains(t, err, "malformed import path")
+	})
+}
+
 func TestDataOpenExport(t *testing.T) {
 	const pkgPath = "example.com/sample"
 	for _, tt := range []struct {

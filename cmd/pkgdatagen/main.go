@@ -20,19 +20,23 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	goast "go/ast"
 	goparser "go/parser"
 	gotoken "go/token"
 	gotypes "go/types"
+	"io/fs"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"slices"
+	"strings"
 
 	"github.com/goplus/xgolsw/pkgdoc"
+	"golang.org/x/mod/module"
 	"golang.org/x/tools/go/gcexportdata"
 
 	_ "github.com/qiniu/x"
@@ -148,11 +152,20 @@ var defaultPkgPaths = []string{
 	"github.com/qiniu/x/errors",
 }
 
-// generate generates the package data file containing the exported symbols of
-// the given packages. Each argument must identify exactly one package.
+// goListModule contains the module fields used from go list -json.
+type goListModule struct {
+	Path    string
+	Version string
+	Dir     string
+	Replace *module.Version
+}
+
+// generate archives the given packages and their module metadata.
+// Each argument must identify exactly one package.
 func generate(pkgPaths []string, outputFile string) error {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
+	archivedModules := make(map[string]bool)
 	for _, pkgPath := range pkgPaths {
 		// Use one build configuration for both exports and documentation,
 		// including build tags supplied through GOFLAGS.
@@ -166,6 +179,7 @@ func generate(pkgPaths []string, outputFile string) error {
 			Name       string
 			GoFiles    []string
 			Export     string
+			Module     *goListModule
 		}
 		decoder := json.NewDecoder(bytes.NewReader(data))
 		if err := decoder.Decode(&pkgInfo); err != nil {
@@ -302,11 +316,73 @@ func generate(pkgPaths []string, outputFile string) error {
 		} else if err := json.NewEncoder(zf).Encode(pkgDoc); err != nil {
 			return fmt.Errorf("failed to encode package doc: %w", err)
 		}
+		if info := pkgInfo.Module; info != nil && !archivedModules[info.Path] {
+			if info.Dir == "" {
+				info.Dir = vendoredModuleDir(info.Path, pkgPath, pkgInfo.Dir)
+			}
+			if err := writeModuleData(zw, info); err != nil {
+				return fmt.Errorf("failed to archive module %q: %w", info.Path, err)
+			}
+			archivedModules[info.Path] = true
+		}
 	}
 	if err := zw.Close(); err != nil {
 		return err
 	}
 	return os.WriteFile(outputFile, zipBuf.Bytes(), 0o644)
+}
+
+// vendoredModuleDir derives the module's source directory from a vendored package.
+func vendoredModuleDir(modulePath, pkgPath, pkgDir string) string {
+	if pkgDir == "" || pkgPath == modulePath {
+		return pkgDir
+	}
+	relative, ok := strings.CutPrefix(pkgPath, modulePath+"/")
+	if !ok {
+		return ""
+	}
+	for range strings.Count(relative, "/") + 1 {
+		pkgDir = filepath.Dir(pkgDir)
+	}
+	return pkgDir
+}
+
+// writeModuleData archives the resolved module identity and its original gox.mod,
+// when present. Local replacements are identified by the module path alone.
+func writeModuleData(zw *zip.Writer, info *goListModule) error {
+	dir := path.Join("modules", info.Path)
+	origin := module.Version{Path: info.Path, Version: info.Version}
+	if replacement := info.Replace; replacement != nil {
+		origin.Version = replacement.Version
+		if replacement.Version != "" {
+			origin.Path = replacement.Path
+		}
+	}
+	if err := writeArchiveFile(zw, path.Join(dir, "module"), []byte(origin.String()+"\n")); err != nil {
+		return err
+	}
+
+	if info.Dir == "" {
+		return nil
+	}
+	contents, err := os.ReadFile(filepath.Join(info.Dir, "gox.mod"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return writeArchiveFile(zw, path.Join(dir, "gox.mod"), contents)
+}
+
+// writeArchiveFile adds a file with the given contents to the package archive.
+func writeArchiveFile(zw *zip.Writer, name string, contents []byte) error {
+	entry, err := zw.Create(name)
+	if err != nil {
+		return err
+	}
+	_, err = entry.Write(contents)
+	return err
 }
 
 // execGo executes the given go command.

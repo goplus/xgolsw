@@ -27,4 +27,5 @@ func TestGenerateSpxEnginePackage(t *testing.T) {
 	}
 	assert.Contains(t, fileNames, pkgPath+".pkgexport")
 	assert.Contains(t, fileNames, pkgPath+".pkgdoc")
+	assert.Contains(t, string(readGeneratedFile(t, zipReader, "modules/github.com/goplus/spx/v4/gox.mod")), "project main.spx")
 }

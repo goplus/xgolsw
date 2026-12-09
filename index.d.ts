@@ -22,18 +22,20 @@ export interface XGoLanguageServer {
  */
 export interface XGoLanguageServerOptions {
   /**
-   * Class framework registrations in `gox.mod` syntax, including `project`, `class`, `import`, and `autolambda` directives.
-   * An omitted or empty string selects only XGo's builtin class frameworks.
-   * Framework packages and their dependencies must be available in package data.
+   * Go module paths whose class frameworks are enabled for this instance.
+   * Registrations are loaded from the modules' `gox.mod` files in package data in the given order, after the workspace
+   * registrations. The later registration takes precedence for a shared extension.
+   * Generate package data with `pkgdatagen`, including the framework packages and their dependencies.
+   * Each selected module must have a root `gox.mod` with a `project` declaration.
    *
    * @example
-   * "project main.actor App example.com/framework\nclass -embed *.actor Item\nimport helper example.com/helper\n"
+   * ["example.com/framework"]
    */
-  classFrameworkConfig?: string
+  classFrameworkModules?: string[]
 
   /**
    * Custom package data for this server, with priority over the embedded archive.
-   * The embedded archive supplies standard and XGo builtin packages. Supply framework exports and documentation here.
+   * The embedded archive supplies standard and XGo builtin packages. Supply framework packages and module files here.
    * An omitted or empty `Uint8Array` uses only embedded data. The server copies the supplied bytes.
    */
   pkgDataZip?: Uint8Array
@@ -45,14 +47,14 @@ declare global {
    *
    * @param filesProvider - Function that provides access to the workspace files. All paths in the returned `Files` are
    *                       relative to the workspace root. This will be called whenever the language server needs to
-   *                       access the file system.
+   *                       access the file system. Include a root `gox.mod` file to declare workspace class frameworks.
    *
    * @param messageReplier - Function called to send responses and notifications to the client. Forward each message
    *                        before returning. The server ignores return values, including Promises. A synchronous
    *                        exception marks delivery as failed. For responses, the server may then send an error
    *                        response for the same request.
    *
-   * @param options - Instance configuration. Omitted fields use builtin class frameworks and embedded package data.
+   * @param options - Configures dependency framework selection and package data.
    */
   function NewXGoLanguageServer(
     filesProvider: () => Files,

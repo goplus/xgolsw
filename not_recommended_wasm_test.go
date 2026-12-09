@@ -30,7 +30,7 @@ println hidden(visibleValue)
 	data := js.Global().Get("Uint8Array").New(len(archive))
 	js.CopyBytesToJS(data, archive)
 	handle, replies := newTestServer(t, "main.xgo", source, map[string]any{
-		"classFrameworkConfig": "", "pkgDataZip": data,
+		"pkgDataZip": data,
 	})
 	callTestServer(t, handle, replies, "initialize", map[string]any{"capabilities": map[string]any{}})
 	document := map[string]any{"uri": "file:///main.xgo"}

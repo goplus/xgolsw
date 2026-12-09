@@ -74,11 +74,11 @@ func NewXGoLanguageServer(this js.Value, args []js.Value) any {
 	fileMapGetter := func() map[string]*xgo.File {
 		return s.readFiles(filesProvider)
 	}
-	project, data, err := config.NewProject(fileMapGetter(), options)
+	project, data, loader, err := config.NewProject(fileMapGetter(), options)
 	if err != nil {
 		return fmt.Errorf("NewXGoLanguageServer: %w", err)
 	}
-	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc)
+	s.server = server.New(project, loader, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc)
 	return s.jsValue()
 }
 
@@ -172,11 +172,22 @@ func parseServerOptions(value js.Value) (config.Options, error) {
 	if value.Type() != js.TypeObject || value.IsNull() || js.Global().Get("Array").Call("isArray", value).Bool() {
 		return options, errors.New("options must be an object")
 	}
-	if frameworkConfig := value.Get("classFrameworkConfig"); !frameworkConfig.IsUndefined() {
-		if frameworkConfig.Type() != js.TypeString {
-			return options, errors.New("classFrameworkConfig must be a string")
+	if !value.Get("classFrameworkConfig").IsUndefined() {
+		return options, errors.New("classFrameworkConfig has been removed. Use classFrameworkModules for dependencies and a root gox.mod for workspace declarations")
+	}
+	if modules := value.Get("classFrameworkModules"); !modules.IsUndefined() {
+		if !js.Global().Get("Array").Call("isArray", modules).Bool() {
+			return options, errors.New("classFrameworkModules must be an array of strings")
 		}
-		options.ClassFrameworkConfig = frameworkConfig.String()
+		paths := make([]string, modules.Length())
+		for i := range paths {
+			entry := modules.Index(i)
+			if entry.Type() != js.TypeString {
+				return options, fmt.Errorf("classFrameworkModules[%d] must be a string", i)
+			}
+			paths[i] = entry.String()
+		}
+		options.ClassFrameworkModules = paths
 	}
 	if data := value.Get("pkgDataZip"); !data.IsUndefined() {
 		if data.Type() != js.TypeObject || data.IsNull() || !data.InstanceOf(js.Global().Get("Uint8Array")) {

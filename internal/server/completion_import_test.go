@@ -157,9 +157,9 @@ func TestServerTextDocumentCompletionImportWithoutDocumentation(t *testing.T) {
 var value framework.Item
 `)
 			files := map[string][]byte{"main.xgo": []byte(source)}
-			proj, _, err := config.NewProject(newFileMap(files), config.Options{PkgData: data})
+			proj, _, loader, err := config.NewProject(newFileMap(files), config.Options{PkgData: data})
 			require.NoError(t, err)
-			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc)
+			s := New(proj, loader, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc)
 			_, err = s.requestProject().TypeInfo()
 			require.NoError(t, err)
 			item := completionItemByLabel(completionItemsAt(t, s, "main.xgo", pos), testframework.PkgPath)
