@@ -14,10 +14,9 @@ import (
 // expressionTypesCacheKind identifies source expression types for a project revision.
 type expressionTypesCacheKind struct{}
 
-// buildExpressionTypesCache supplements the compiler's expression types with
-// implicit call results. Object identities and signatures remain unchanged.
-// The compiler's original type map remains unchanged.
-func buildExpressionTypesCache(proj *xgo.Project) (any, error) {
+// buildExpressionTypesCache adds implicit call results to a view of the
+// compiler's original type information.
+func buildExpressionTypesCache(proj *xgo.Project, builtinMethods func() builtinMethodTable) (any, error) {
 	proj.TypeInfo()
 	proj = proj.Snapshot()
 	info, err := proj.TypeInfo()
@@ -30,6 +29,7 @@ func buildExpressionTypesCache(proj *xgo.Project) (any, error) {
 	resolver := expressionTypeResolver{
 		proj:              proj,
 		info:              &view,
+		builtinMethods:    builtinMethods,
 		receivers:         make(map[propertyReceiverKey]*autoPropertyResolver),
 		packageProperties: autoPropertyResolver{proj: proj},
 	}
@@ -44,6 +44,7 @@ func buildExpressionTypesCache(proj *xgo.Project) (any, error) {
 type expressionTypeResolver struct {
 	proj              *xgo.Project
 	info              *types.Info
+	builtinMethods    func() builtinMethodTable
 	receivers         map[propertyReceiverKey]*autoPropertyResolver
 	packageProperties autoPropertyResolver
 }
@@ -80,7 +81,8 @@ func (r *expressionTypeResolver) collect(file *ast.File) {
 func (r *expressionTypeResolver) autoPropertyType(ident *ast.Ident, file *ast.File, parents []ast.Node) gotypes.Type {
 	info := r.info
 	obj := info.ObjectOf(ident)
-	if !isAliasCallable(obj) || info.Defs[ident] != nil {
+	_, builtin := obj.(*gotypes.Builtin)
+	if (!builtin && !isAliasCallable(obj)) || info.Defs[ident] != nil {
 		return nil
 	}
 	var selector *ast.SelectorExpr
@@ -98,8 +100,16 @@ func (r *expressionTypeResolver) autoPropertyType(ident *ast.Ident, file *ast.Fi
 	var receiver gotypes.Type
 	if selector != nil {
 		receiver = info.TypeOf(selector.X)
+		if xgoutil.IsValidType(receiver) {
+			if result := r.builtinMethodResult(receiver, ident.Name, obj); result != nil {
+				return result
+			}
+		}
 	} else {
 		receiver = xgoutil.EnclosingClassReceiver(info, file, ident.Pos(), slices.Backward(parents))
+	}
+	if builtin {
+		return nil
 	}
 	source := info.SourceObjectOf(ident)
 	if xgoutil.IsValidType(receiver) {
@@ -131,6 +141,39 @@ func (r *expressionTypeResolver) autoPropertyType(ident *ast.Ident, file *ast.Fi
 		return sig.Results()
 	}
 	return nil
+}
+
+// builtinMethodResult recognizes the actual lowering of a builtin property.
+func (r *expressionTypeResolver) builtinMethodResult(receiver gotypes.Type, name string, obj gotypes.Object) gotypes.Type {
+	switch obj := obj.(type) {
+	case *gotypes.Builtin:
+	case *gotypes.Func:
+		if obj.Signature().Recv() != nil {
+			return nil
+		}
+	default:
+		return nil
+	}
+	key := builtinMethodReceiver(receiver)
+	if key == "" {
+		return nil
+	}
+	group := r.builtinMethods()[key]
+	method, ok := group.methods[name]
+	if !ok || method.implementation != obj {
+		return nil
+	}
+	if group.needsPromotion(receiver) && !gotypes.AssignableTo(receiver, method.receiverParam) {
+		return nil
+	}
+	sig := method.function.Signature()
+	if sig.Params().Len() != 0 {
+		return nil
+	}
+	if sig.Results().Len() == 1 {
+		return sig.Results().At(0).Type()
+	}
+	return sig.Results()
 }
 
 // expressionTypeInfo returns a read-only view with source expression value

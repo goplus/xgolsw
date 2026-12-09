@@ -583,10 +583,11 @@ Type aliases to these types are also accepted. Properties include:
 - Methods that XGo can read as single-value auto-properties, including resolved overloads and inferred generic results
 
 Embedded fields themselves are excluded. Member lookup and shadowing follow XGo's rules. Fields are listed before methods,
-and names within each group are sorted alphabetically.
+and names within each group are sorted alphabetically. This lookup enumerates declared members. Compiler-provided
+builtin selectors such as `_Enum` are exposed by selector completion.
 
 Pass `excludeNotRecommended: true` to omit properties whose source declaration or selected overload implementation is
-marked `//xgols:notRecommended`. The default query includes all readable properties, including for checking existing
+marked `//xgols:notRecommended`. The default query includes all properties in this scope, including for checking existing
 property bindings.
 
 Framework adapters can supply their runtime property rules. For spx game and sprite types, properties follow monitor

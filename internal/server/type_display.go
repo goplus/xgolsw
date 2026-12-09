@@ -164,7 +164,7 @@ func (d typeDisplay) typeString(typ gotypes.Type) string {
 	switch typ := typ.(type) {
 	case *gotypes.Basic:
 		if typ.Kind() != gotypes.UnsafePointer {
-			return typ.String()
+			return typ.Name()
 		}
 	case *gotypes.TypeParam:
 		return typ.String()

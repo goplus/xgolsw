@@ -83,6 +83,7 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 		},
 		itemSet:        newCompletionItemSet(documentationKind),
 		listPkgs:       s.listPkgs,
+		builtinMethods: s.builtinMethods,
 		typeInfo:       typeInfo,
 		filename:       filename,
 		astFile:        astFile,
@@ -143,8 +144,9 @@ const (
 type completionContext struct {
 	definitionContext
 
-	itemSet  *completionItemSet
-	listPkgs func() ([]string, error)
+	itemSet        *completionItemSet
+	listPkgs       func() ([]string, error)
+	builtinMethods func() builtinMethodTable
 
 	typeInfo       *types.Info
 	filename       string
@@ -1165,18 +1167,92 @@ func (ctx *completionContext) collectDot() error {
 			}
 		}
 	}
+	resolver := autoPropertyResolver{proj: ctx.proj, receiver: receiver}
+	if !isType && !isSelectorReference(path, ctx.selectorExpr) {
+		ctx.addBuiltinMethodCompletions(&resolver)
+	}
 	if len(defs) > 0 {
-		ctx.addMemberCompletions(receiver, isType, typeArgs, defs...)
+		ctx.addMemberCompletions(&resolver, isType, typeArgs, defs...)
 	}
 	return nil
 }
 
+// isSelectorReference reports whether the selector itself must be addressable.
+func isSelectorReference(path []ast.Node, selector *ast.SelectorExpr) bool {
+	isSelector := func(expr ast.Expr) bool { return astutil.Unparen(expr) == selector }
+	for _, node := range path {
+		switch node := node.(type) {
+		case *ast.AssignStmt:
+			if slices.ContainsFunc(node.Lhs, isSelector) {
+				return true
+			}
+		case *ast.RangeStmt:
+			if node.Tok == token.ASSIGN && (isSelector(node.Key) || isSelector(node.Value)) {
+				return true
+			}
+		case *ast.IncDecStmt:
+			if isSelector(node.X) {
+				return true
+			}
+		case *ast.UnaryExpr:
+			if node.Op == token.AND && isSelector(node.X) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// addBuiltinMethodCompletions adds supported compiler builtins for a value selector.
+func (ctx *completionContext) addBuiltinMethodCompletions(resolver *autoPropertyResolver) {
+	receiver := resolver.receiver
+	key := builtinMethodReceiver(receiver)
+	if key == "" {
+		return
+	}
+	group := ctx.builtinMethods()[key]
+	promoted := group.needsPromotion(receiver)
+	if promoted {
+		// The compiler selects the member before checking its receiver.
+		// Enable the file builtin for regular member lookups too.
+		resolver.pkgPathOsx = group.pkgPathOsx
+	}
+	named, _ := gotypes.Unalias(receiver).(*gotypes.Named)
+	for name, method := range group.methods {
+		if promoted {
+			if !gotypes.AssignableTo(receiver, method.receiverParam) || resolver.resolve(name).selectedMember != method.implementation {
+				continue
+			}
+		} else if named != nil && hasMethodSpelling(named, name) && resolver.resolve(name).selectedMember != nil {
+			continue
+		}
+		// A builtin selector requires a call and cannot supply a method value.
+		if ctx.itemSet.isFunctionValue(method.function.Type()) {
+			continue
+		}
+		def := ctx.typeDisplay.definitionForFunc(method.function, key, nil)
+		def.Detail = method.doc
+		ctx.itemSet.addDefinitions(def)
+	}
+}
+
+// hasMethodSpelling reports whether a named type declares an exact method name
+// or its compiler alias target.
+func hasMethodSpelling(named *gotypes.Named, name string) bool {
+	alias := xgoutil.MemberNameForAlias(name)
+	for method := range named.Methods() {
+		if method.Name() == name || method.Name() == alias {
+			return true
+		}
+	}
+	return false
+}
+
 // addMemberCompletions uses the source selector's signature when completing a
 // callback, including the explicit receiver of a method expression.
-func (ctx *completionContext) addMemberCompletions(receiver gotypes.Type, methodExpression bool, typeArgs []gotypes.Type, defs ...symbolDefinition) {
-	resolver := autoPropertyResolver{proj: ctx.proj, receiver: receiver}
+func (ctx *completionContext) addMemberCompletions(resolver *autoPropertyResolver, methodExpression bool, typeArgs []gotypes.Type, defs ...symbolDefinition) {
 	if !methodExpression {
-		defs = ctx.appendAutoPropertyDefinitions(&resolver, defs)
+		defs = ctx.appendAutoPropertyDefinitions(resolver, defs)
 	}
 	autoProperty := !ctx.itemSet.callResult && !methodExpression &&
 		(ctx.valueExpression || len(ctx.itemSet.expectedTypes) > 0)
@@ -1191,9 +1267,9 @@ func (ctx *completionContext) addMemberCompletions(receiver gotypes.Type, method
 		}
 		var ok bool
 		if methodExpression {
-			def, ok = ctx.methodExpressionCompletionDefinition(&resolver, def, typeArgs)
+			def, ok = ctx.methodExpressionCompletionDefinition(resolver, def, typeArgs)
 		} else {
-			def, ok = ctx.instanceCompletionDefinition(&resolver, def, autoProperty)
+			def, ok = ctx.instanceCompletionDefinition(resolver, def, autoProperty)
 		}
 		if !ok {
 			continue
