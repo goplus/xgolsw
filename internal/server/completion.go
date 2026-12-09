@@ -217,12 +217,12 @@ func (ctx *completionContext) analyze() {
 				ctx.inCallKwargName = true
 			}
 		case *ast.CallExpr:
-			ctx.analyzeCallExpr(node, false)
+			ctx.analyzeCallExpr(node, path[:i], false)
 		case *ast.FuncDecorator:
-			ctx.analyzeCallExpr(&node.CallExpr, true)
+			ctx.analyzeCallExpr(&node.CallExpr, path[:i], true)
 		case *ast.BranchStmt:
 			if call := callExprFromNode(ctx.typeInfo, node); call != nil {
-				ctx.analyzeCallExpr(call, false)
+				ctx.analyzeCallExpr(call, path[:i], false)
 			}
 		case *ast.TupleLit, *ast.SliceLit, *ast.MatrixLit:
 			ctx.analyzeLiteralElements(path[i:])
@@ -516,7 +516,7 @@ func (ctx *completionContext) analyzeLiteralElements(path []ast.Node) bool {
 }
 
 // analyzeCallExpr updates the completion context for a call expression.
-func (ctx *completionContext) analyzeCallExpr(callExpr *ast.CallExpr, isFuncDecorator bool) {
+func (ctx *completionContext) analyzeCallExpr(callExpr *ast.CallExpr, inner []ast.Node, isFuncDecorator bool) {
 	// A call used as a callee must return a function, independently of the
 	// final call's result type. Direct callees keep the surrounding context.
 	if callExpr.Fun.Pos() <= ctx.pos && ctx.pos <= callExpr.Fun.End() {
@@ -524,7 +524,7 @@ func (ctx *completionContext) analyzeCallExpr(callExpr *ast.CallExpr, isFuncDeco
 		if _, ok := astutil.Unparen(callee).(*ast.CallExpr); ok {
 			ctx.analyzeValueOperand(callee, []ast.Node{callExpr})
 		}
-		if ident := xgoutil.CallExprFunIdent(callExpr); ident != nil && ident.Pos() <= ctx.pos && ctx.pos <= ident.End() {
+		if ctx.isInCalleeName(callExpr, inner) {
 			ctx.itemSet.callResult = true
 			ctx.calleeCall = callExpr
 			if callee != callExpr.Fun {
@@ -545,6 +545,22 @@ func (ctx *completionContext) analyzeCallExpr(callExpr *ast.CallExpr, isFuncDeco
 	ctx.expectedTypes = nil
 	ctx.expectedFuncResultCount = 0
 	ctx.valueExpression = true
+}
+
+// isInCalleeName reports whether the cursor is completing a direct callee's name.
+// It uses inner, the cursor's AST path strictly below the node representing the
+// call, to recognize the gap before a selector's member name. Calls synthesized
+// from goto statements have identifiers as their callees.
+func (ctx *completionContext) isInCalleeName(call *ast.CallExpr, inner []ast.Node) bool {
+	ident := xgoutil.CallExprFunIdent(call)
+	if ident == nil || ctx.pos > ident.End() {
+		return false
+	}
+	if ident.Pos() <= ctx.pos {
+		return true
+	}
+	selector := xgoutil.EnclosingNode[*ast.SelectorExpr](inner)
+	return selector != nil && selector.Sel == ident && selector.X.End() < ctx.pos
 }
 
 // isInDisabledIdentifierContext reports whether the completion position is

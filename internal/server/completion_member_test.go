@@ -156,6 +156,33 @@ echo item.|Value
 	}
 }
 
+func TestServerSelectorCalleeCompletion(t *testing.T) {
+	const declarations = `type Player struct{}
+func (p Player) Send(value string) {}
+func (p Player) Reset() {}
+var player Player
+`
+	for _, tt := range []struct {
+		name string
+		code string
+		want []string
+	}{
+		{name: "AdjacentName", code: `player.|Send("scene")`, want: []string{"Reset", "Send"}},
+		{name: "SpaceBeforeName", code: `player.| Send("scene")`, want: []string{"Reset", "Send"}},
+		{name: "NewlineBeforeCommandName", code: `player.|
+send "scene"`, want: []string{"Reset", "Send"}},
+		{name: "ParenthesizedCallee", code: `(player.| Send)("scene")`, want: []string{"Reset", "Send"}},
+		{name: "CallbackAssignment", code: `var handler func(string) = player.| Send`, want: []string{"Send"}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			source, position := typeDisplayTestSource(t, declarations+tt.code+"\n")
+			s := newTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
+			items := completionItemsAt(t, s, "main.xgo", position)
+			assert.ElementsMatch(t, tt.want, completionItemLabels(items))
+		})
+	}
+}
+
 func TestServerUnnamedStructLiteralCompletion(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
