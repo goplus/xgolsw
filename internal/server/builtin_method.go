@@ -38,6 +38,17 @@ func (g builtinMethodGroup) needsPromotion(receiver gotypes.Type) bool {
 	return g.fileReceiver != nil && !gotypes.Identical(receiver, g.fileReceiver)
 }
 
+// methodForBinding finds the documented method selected by the compiler under
+// its alias name.
+func (g builtinMethodGroup) methodForBinding(receiver gotypes.Type, name string, binding gotypes.Object) (builtinMethod, bool) {
+	method, ok := g.methods[name]
+	if !ok || method.implementation != binding ||
+		(g.needsPromotion(receiver) && !gotypes.AssignableTo(receiver, method.receiverParam)) {
+		return builtinMethod{}, false
+	}
+	return method, true
+}
+
 // builtinMethodTable indexes the methods by receiver group.
 type builtinMethodTable map[string]builtinMethodGroup
 

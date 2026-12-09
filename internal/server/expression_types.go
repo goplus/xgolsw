@@ -158,12 +158,9 @@ func (r *expressionTypeResolver) builtinMethodResult(receiver gotypes.Type, name
 	if key == "" {
 		return nil
 	}
-	group := r.builtinMethods()[key]
-	method, ok := group.methods[name]
-	if !ok || method.implementation != obj {
-		return nil
-	}
-	if group.needsPromotion(receiver) && !gotypes.AssignableTo(receiver, method.receiverParam) {
+	// Only the alias spelling can trigger an implicit builtin call.
+	method, ok := r.builtinMethods()[key].methodForBinding(receiver, name, obj)
+	if !ok {
 		return nil
 	}
 	sig := method.function.Signature()

@@ -373,3 +373,29 @@ _ = value.toLower()
 	assert.Empty(t, info.ImplicitCallTypes)
 	assert.Equal(t, info.Uses, values.Uses)
 }
+
+func TestExpressionTypeInfoBuiltinMethodExactSpelling(t *testing.T) {
+	const filename = "main.xgo"
+	s := newBuiltinMethodTestServer(t, map[string][]byte{filename: []byte(`value := "abc"
+_ = value.ToUpper
+`)})
+	proj := s.requestProject()
+	info, err := proj.TypeInfo()
+	require.Error(t, err)
+	require.NotNil(t, info)
+	values, err := expressionTypeInfo(proj)
+	require.NoError(t, err)
+	file, err := proj.ASTFile(filename)
+	require.NoError(t, err)
+	var selector *ast.SelectorExpr
+	ast.Inspect(file, func(node ast.Node) bool {
+		if sel, ok := node.(*ast.SelectorExpr); ok {
+			selector = sel
+		}
+		return true
+	})
+	require.NotNil(t, selector)
+	require.NotNil(t, info.ObjectOf(selector.Sel))
+	assert.NotContains(t, values.ImplicitCallTypes, selector)
+	assert.NotContains(t, values.ImplicitCallTypes, selector.Sel)
+}

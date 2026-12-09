@@ -9,6 +9,7 @@ import (
 
 	"github.com/goplus/xgo/ast"
 	"github.com/goplus/xgo/token"
+	"github.com/goplus/xgolsw/internal/analysis/ast/astutil"
 	"github.com/goplus/xgolsw/protocol"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
@@ -62,6 +63,9 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 		ident := signatureHelpIdentAtPosition(typeInfo, astFile, pos)
 		switch obj := typeInfo.ObjectOf(ident).(type) {
 		case *gotypes.Func:
+		case *gotypes.Builtin:
+			callee, _ := callableExprForIdent(astFile, ident)
+			return s.builtinMethodSignatureHelp(ctx, typeInfo, &ast.CallExpr{Fun: callee}, pos, documentationKind), nil
 		case *gotypes.Var:
 			// A property alias exposes the result type. Signature help needs
 			// the callable stored in the variable.
@@ -82,6 +86,9 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 		callExpr = &ast.CallExpr{Fun: callee}
 	}
 
+	if help := s.builtinMethodSignatureHelp(ctx, typeInfo, callExpr, pos, documentationKind); help != nil {
+		return help, nil
+	}
 	fun, sig, resolvedParams := xgoutil.ResolveCallExprSignature(typeInfo, callExpr)
 	if sig == nil {
 		if funcDecorator {
@@ -124,6 +131,39 @@ func (s *Server) textDocumentSignatureHelp(params *SignatureHelpParams) (*Signat
 		help.ActiveParameter = uint32(activeParameter)
 	}
 	return help, nil
+}
+
+// builtinMethodSignatureHelp presents the source signature of a compiler-lowered
+// method, with parameters indexed against the written arguments.
+func (s *Server) builtinMethodSignatureHelp(ctx *definitionContext, typeInfo *types.Info, call *ast.CallExpr, pos token.Pos, kind MarkupKind) *SignatureHelp {
+	sel, ok := astutil.Unparen(xgoutil.CallExprFun(call)).(*ast.SelectorExpr)
+	if !ok {
+		return nil
+	}
+	binding := typeInfo.ObjectOf(sel.Sel)
+	receiver := typeInfo.TypeOf(sel.X)
+	if binding == nil || !xgoutil.IsValidType(receiver) {
+		return nil
+	}
+	key := builtinMethodReceiver(receiver)
+	if key == "" {
+		return nil
+	}
+	method, ok := s.builtinMethods()[key].methodForBinding(receiver, xgoutil.MemberAliasName(sel.Sel.Name), binding)
+	if !ok {
+		return nil
+	}
+	sig := method.function.Signature()
+	params := sig.Params()
+	help := &SignatureHelp{
+		Signatures: []SignatureInformation{
+			ctx.signatureHelpInformation(nil, sig, params, sel.Sel.Name, method.doc, kind),
+		},
+	}
+	if params.Len() > 0 {
+		help.ActiveParameter = uint32(signatureHelpPositionalActiveParameter(typeInfo, call, pos, sig, params))
+	}
+	return help
 }
 
 // signatureHelpIdentAtPosition returns the smallest non-implicit identifier at
