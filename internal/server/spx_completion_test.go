@@ -109,6 +109,27 @@ onStart => {
 		}
 	})
 
+	t.Run("DotBeforeNextCommand", func(t *testing.T) {
+		const filename = "Start.spx"
+		source, position := typeDisplayTestSource(t, `onStart => {
+	this.|
+	broadcast "menu"
+}
+`)
+		s := newSpxIntegrationTestServer(t, map[string][]byte{
+			"main.spx": []byte(``),
+			filename:   []byte(source),
+		})
+		items := completionItemsAt(t, s, filename, position)
+		assert.Equal(t, 2, countCompletionItemLabel(items, "play"))
+		assert.NotContains(t, completionItemLabels(items), "Play__0")
+		for _, item := range items {
+			if item.Label == "play" {
+				assert.Equal(t, "play", item.InsertText)
+			}
+		}
+	})
+
 	t.Run("Normal", func(t *testing.T) {
 		m := map[string][]byte{
 			"main.spx": []byte(`
