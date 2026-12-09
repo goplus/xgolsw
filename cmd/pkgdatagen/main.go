@@ -148,12 +148,19 @@ var defaultPkgPaths = []string{
 	"github.com/qiniu/x/errors",
 }
 
-// generate generates the package data file containing the exported symbols of
-// the given packages. Each argument must identify exactly one package.
+// generate writes export data and documentation for the given packages.
+// The XGo builtin documentation directory is accepted as a special argument
+// so the compiler's builtin method probes can be bundled with the archive.
 func generate(pkgPaths []string, outputFile string) error {
 	var zipBuf bytes.Buffer
 	zw := zip.NewWriter(&zipBuf)
 	for _, pkgPath := range pkgPaths {
+		if pkgPath == "github.com/goplus/xgo/builtin" {
+			if err := writeBuiltinMethods(zw); err != nil {
+				return err
+			}
+			continue
+		}
 		// Use one build configuration for both exports and documentation,
 		// including build tags supplied through GOFLAGS.
 		data, err := execGo("list", "-trimpath", "-export", "-json", pkgPath)

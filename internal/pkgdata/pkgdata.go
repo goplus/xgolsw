@@ -16,14 +16,46 @@ import (
 	"github.com/goplus/xgolsw/pkgdoc"
 )
 
-//go:generate sh -c "GOTOOLCHAIN=\"go$(go list -m -f '{{.GoVersion}}')\" go tool pkgdatagen"
+//go:generate sh -c "GOTOOLCHAIN=\"go$(go list -m -f '{{.GoVersion}}')\" go tool pkgdatagen github.com/goplus/xgo/builtin"
 
 // pkgDataZip holds the bundled package archive.
 //
 //go:embed pkgdata.zip
 var pkgDataZip []byte
 
+// builtinMethodSource lazily reads the builtin method probes bundled for this compiler.
+var builtinMethodSource = sync.OnceValues(func() (string, error) {
+	return readBuiltinMethodSource(pkgDataZip)
+})
+
+// BuiltinMethodSource returns the compiler's probes from the embedded package
+// archive. The probes use imports from the server's configured package data.
+// An empty embedded archive disables probe loading.
+func BuiltinMethodSource() (string, error) {
+	return builtinMethodSource()
+}
+
+// readBuiltinMethodSource extracts the generated probes from a package archive.
+func readBuiltinMethodSource(archive []byte) (string, error) {
+	reader, err := zip.NewReader(bytes.NewReader(archive), int64(len(archive)))
+	if err != nil {
+		return "", fmt.Errorf("failed to read package archive: %w", err)
+	}
+	if len(reader.File) == 0 {
+		return "", nil
+	}
+	source, err := fs.ReadFile(reader, "builtin_methods.xgo")
+	if err != nil {
+		return "", fmt.Errorf("failed to read builtin method source: %w", err)
+	}
+	if len(source) == 0 {
+		return "", errors.New("empty builtin method source")
+	}
+	return string(source), nil
+}
+
 // Data holds immutable package archives and their documentation cache.
+// The server reads compiler probes through [BuiltinMethodSource].
 // Returned documentation must not be modified by callers.
 type Data struct {
 	base        *zip.Reader

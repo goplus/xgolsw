@@ -10,6 +10,24 @@ import (
 )
 
 func TestServerTextDocumentCompletionSpx(t *testing.T) {
+	t.Run("BuiltinMethods", func(t *testing.T) {
+		for _, tt := range []struct{ name, selector string }{
+			{"BareDot", "name.|"},
+			{"Prefix", "name.toU|"},
+		} {
+			t.Run(tt.name, func(t *testing.T) {
+				source, pos := typeDisplayTestSource(t, "onStart => {\n  name := \"abc\"\n  "+tt.selector+"\n}\n")
+				s := newSpxIntegrationTestServer(t, map[string][]byte{
+					"main.spx":          []byte(source),
+					"assets/index.json": []byte("{}"),
+				})
+				items := completionItemLabels(completionItemsAt(t, s, "main.spx", pos))
+				assert.Contains(t, items, "toUpper")
+				assert.Contains(t, items, "capitalize")
+			})
+		}
+	})
+
 	t.Run("SpriteInterface", func(t *testing.T) {
 		for _, tt := range []struct{ name, filename, typ string }{
 			{"Imported", "main.xgo", "spx.Sprite"},

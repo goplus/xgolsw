@@ -90,7 +90,7 @@ _ = Label()
 		var builds atomic.Int32
 		s.getProj().RegisterCacheBuilder(expressionTypesCacheKind{}, func(proj *xgo.Project) (any, error) {
 			builds.Add(1)
-			return buildExpressionTypesCache(proj)
+			return buildExpressionTypesCache(proj, s.builtinMethods)
 		})
 		_, err := sourceInfoForProject(s.requestProject())
 		require.NoError(t, err)
@@ -285,7 +285,7 @@ var record Record`, "record.next.label"},
 				// Measure building a fresh value-type view of completed compiler data.
 				b.ReportAllocs()
 				for b.Loop() {
-					_, err := buildExpressionTypesCache(proj)
+					_, err := buildExpressionTypesCache(proj, s.builtinMethods)
 					require.NoError(b, err)
 				}
 			})

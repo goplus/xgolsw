@@ -38,6 +38,7 @@ type autoPropertyResolver struct {
 	receiver       gotypes.Type
 	classCache     *classAutoPropertyCache
 	classMembers   classMemberIndex
+	pkgPathOsx     string
 	cb             *gogen.CodeBuilder
 	member         gotypes.Object
 	implementation gotypes.Object
@@ -161,11 +162,19 @@ func (r *autoPropertyResolver) codeBuilder() *gogen.CodeBuilder {
 	if r.cb == nil {
 		info, _ := r.proj.TypeInfo()
 		pkg := gogen.NewPackage(info.Pkg.Path(), info.Pkg.Name(), &gogen.Config{
-			Types:           info.Pkg,
-			Fset:            r.proj.Fset,
-			Importer:        r.proj,
-			Recorder:        r,
-			NewBuiltin:      func(*gogen.Package, *gogen.Config) *gotypes.Package { return info.Builtins },
+			Types:    info.Pkg,
+			Fset:     r.proj.Fset,
+			Importer: r.proj,
+			Recorder: r,
+			NewBuiltin: func(pkg *gogen.Package, conf *gogen.Config) *gotypes.Package {
+				if conf.PkgPathOsx != "" {
+					// Register the file builtin on this builder while reusing
+					// the checked project's builtin scope.
+					gogen.InitBuiltin(pkg, gotypes.NewPackage("", ""), conf)
+				}
+				return info.Builtins
+			},
+			PkgPathOsx:      r.pkgPathOsx,
 			CanImplicitCast: canAutoPropertyReceiverCast,
 			NoSkipConstant:  true,
 		})
