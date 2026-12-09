@@ -75,6 +75,7 @@ func TestPkgDataGen(t *testing.T) {
 			if slices.Contains(tt.args, "github.com/goplus/xgo/builtin") {
 				want = append(want, "builtin_methods.xgo")
 				source := string(readGeneratedFile(t, zr, "builtin_methods.xgo"))
+				assertBuiltinMethodCoverage(t, source)
 				assert.Contains(t, source, "return s.toUpper()")
 				assert.Contains(t, source, "return r._Enum()")
 				assert.Contains(t, source, "ToUpper returns s with all Unicode letters")

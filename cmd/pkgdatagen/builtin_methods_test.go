@@ -3,13 +3,85 @@ package main
 import (
 	"os"
 	"path/filepath"
+	"strconv"
+	"strings"
 	"testing"
 
+	"github.com/goplus/xgo/ast"
+	"github.com/goplus/xgo/format"
 	"github.com/goplus/xgo/parser"
 	"github.com/goplus/xgo/token"
+	"github.com/goplus/xgolsw/xgo/xgoutil"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
+
+func assertBuiltinMethodCoverage(t *testing.T, source string) {
+	t.Helper()
+
+	dir, err := execGo("list", "-mod=readonly", "-m", "-f", "{{.Dir}}", "github.com/goplus/xgo")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	doc, err := parser.ParseFile(fset, filepath.Join(strings.TrimSpace(string(dir)), "builtin", "doc.xgo"), nil, 0)
+	require.NoError(t, err)
+	probes, err := parser.ParseFile(fset, "builtin_methods.xgo", source, 0)
+	require.NoError(t, err)
+
+	ioName := "io"
+	for _, spec := range doc.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		require.NoError(t, err)
+		if path == "io" && spec.Name != nil {
+			ioName = spec.Name.Name
+		}
+	}
+	receiverName := func(expr ast.Expr) string {
+		t.Helper()
+		var name strings.Builder
+		require.NoError(t, format.Node(&name, fset, expr))
+		return name.String()
+	}
+
+	var want []string
+	for _, decl := range doc.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok || fn.Recv == nil {
+			continue
+		}
+		receiver := receiverName(fn.Recv.List[0].Type)
+		switch receiver + "." + fn.Name.Name {
+		case ioName + ".Reader.XGo_Enum":
+			want = append(want, "*os.File._Enum")
+		case "[]string.Len":
+			want = append(want, "[]string.len", "[]int.len", "chan int.len")
+		case "[]string.Cap":
+			want = append(want, "[]string.cap", "[]int.cap")
+		default:
+			want = append(want, receiver+"."+xgoutil.MemberAliasName(fn.Name.Name))
+		}
+	}
+	require.NotEmpty(t, want)
+
+	var got []string
+	for _, decl := range probes.Decls {
+		fn, ok := decl.(*ast.FuncDecl)
+		if !ok {
+			continue
+		}
+		require.NotEmpty(t, fn.Type.Params.List)
+		require.NotNil(t, fn.Body)
+		require.Len(t, fn.Body.List, 1)
+		ret, ok := fn.Body.List[0].(*ast.ReturnStmt)
+		require.True(t, ok)
+		require.Len(t, ret.Results, 1)
+		call, ok := ret.Results[0].(*ast.CallExpr)
+		require.True(t, ok)
+		sel, ok := call.Fun.(*ast.SelectorExpr)
+		require.True(t, ok)
+		got = append(got, receiverName(fn.Type.Params.List[0].Type)+"."+sel.Sel.Name)
+	}
+	assert.ElementsMatch(t, want, got)
+}
 
 func TestBuiltinMethodCalls(t *testing.T) {
 	t.Run("MethodDeclarations", func(t *testing.T) {
