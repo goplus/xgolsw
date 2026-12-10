@@ -134,7 +134,7 @@ func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, result *diag
 	for filename := range proj.Files() {
 		if proj.IsSourceFile(filename) {
 			astFile := s.collectSyntaxDiagnostics(proj, filename, result)
-			if astFile != nil && len(s.unsupportedImports) != 0 {
+			if astFile != nil && s.supportedImports != nil {
 				s.collectUnsupportedImportDiagnostics(proj, filename, astFile, result)
 			}
 		}
@@ -147,7 +147,7 @@ func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, filename
 	uri := s.toDocumentURI(filename)
 	for _, spec := range file.Imports {
 		path, err := strconv.Unquote(spec.Path.Value)
-		if err != nil || !slices.Contains(s.unsupportedImports, path) {
+		if err != nil || slices.Contains(s.supportedImports, path) {
 			continue
 		}
 		result.addDiagnostics(uri, Diagnostic{

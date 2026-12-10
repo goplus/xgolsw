@@ -71,7 +71,7 @@ type Server struct {
 	pendingDiagnostics map[DocumentURI]*diagnosticRequest
 	diagnosticsRunning bool
 
-	unsupportedImports []string
+	supportedImports []string
 }
 
 // New creates a server from a configured project and package data providers.
@@ -82,7 +82,7 @@ func New(
 	scheduler Scheduler,
 	listPkgs func() ([]string, error),
 	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
-	unsupportedImports []string,
+	supportedImports []string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// Check the bundled methods with the imports configured for this server.
@@ -132,7 +132,7 @@ func New(
 		lookupPkgDoc:     lookupPkgDoc,
 		builtinMethods:   builtinMethods,
 
-		unsupportedImports: slices.Clone(unsupportedImports),
+		supportedImports: slices.Clone(supportedImports),
 	}
 }
 

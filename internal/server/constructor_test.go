@@ -50,14 +50,14 @@ func TestNew(t *testing.T) {
 		assert.Contains(t, hover.Contents.Value, `overview="var Count int"`)
 	})
 
-	t.Run("CopiesUnsupportedImports", func(t *testing.T) {
-		paths := []string{"unsafe"}
+	t.Run("CopiesSupportedImports", func(t *testing.T) {
+		paths := []string{"fmt"}
 		files := map[string][]byte{"main.xgo": []byte(`import _ "unsafe"`)}
 		proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
 		proj.PkgPath = "main"
 		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil, paths)
 		t.Cleanup(s.Close)
-		paths[0] = "fmt"
+		paths[0] = "unsafe"
 
 		report, err := s.diagnosticsAt(s.requestProject())
 		require.NoError(t, err)
