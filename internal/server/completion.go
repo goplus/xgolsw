@@ -1102,15 +1102,16 @@ func (ctx *completionContext) collectImport() error {
 		if ctx.supportedDirectImports != nil && !slices.Contains(ctx.supportedDirectImports, pkgPath) {
 			continue
 		}
-		var detail string
+		var pkgName, detail string
 		if pkgDoc, _ := ctx.lookupPkgDoc(pkgPath); pkgDoc != nil {
+			pkgName = pkgDoc.Name
 			detail = pkgDoc.Doc
 		}
 		ctx.itemSet.addDefinitions(symbolDefinition{
 			ID: XGoDefinitionIdentifier{
 				Package: &pkgPath,
 			},
-			Overview: "package " + path.Base(pkgPath),
+			Overview: "package " + cmp.Or(pkgName, path.Base(pkgPath)),
 			Detail:   detail,
 
 			CompletionItemLabel:            pkgPath,

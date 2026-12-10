@@ -10,6 +10,8 @@ features (completion, diagnostics, hover, etc.) for XGo source files.
 Follow the Go version declared in `go.mod`. Prefer recent Go features already used by this repository when they improve
 readability, especially iterator-style APIs in code that already uses Go iterators.
 
+When upgrading Go, review the [default package data](#default-package-data).
+
 ## Iterator conventions
 
 For traversal helpers, prefer `iter.Seq` or `iter.Seq2` with `for range` over walker-style callbacks.
@@ -65,15 +67,35 @@ LSP character counts. Use the existing UTF-16 conversion helpers in `internal/se
 
 # Generated data
 
-After changing dependencies in `go.mod`, run the following command to regenerate `internal/pkgdata/pkgdata.zip` and
-`internal/server/testdata/spx-pkgdata.zip`.
+## Default package data
+
+`defaultPkgPaths` in `cmd/pkgdatagen/main.go` defines the shared package data for XGo workspaces. Generate exports and
+documentation with `GOOS=js GOARCH=wasm CGO_ENABLED=0` using the Go version in `go.mod`. Execution hosts determine which
+imports and APIs are available at runtime.
+
+- Include public standard library packages with usable exports for this target and a clear workspace use, such as
+  `iter` alongside `maps` and `slices`
+- Include packages required by XGo builtins and language features, including implicit compiler imports
+- Exclude `internal` and `vendor` paths and Go implementation packages, and let the importer supply `unsafe`
+- Supply framework SDKs as custom package data
+- Keep specialized tooling, testing, and profiling packages opt-in, along with packages whose relevant APIs are stubbed
+  on the target
+
+When upgrading Go, run `GOOS=js GOARCH=wasm CGO_ENABLED=0 go list std` outside the module with the old and new
+toolchains. Compare the two inventories and check the new one against `defaultPkgPaths`. Use the release notes to
+evaluate candidates. Verify additions with the embedded archive and check its compressed size.
+
+## Regenerating package data
+
+After changing the Go version, module dependencies, or package data generation, regenerate
+`internal/pkgdata/pkgdata.zip` and `internal/server/testdata/spx-pkgdata.zip` with the following command.
 
 ```sh
 go generate ./internal/pkgdata ./internal/server
 ```
 
-The embedded archive's builtin method probes come from `builtin/doc.xgo` in the selected XGo module. Its source directory
-must be available when regenerating the archive.
+The embedded archive's builtin method probes come from `builtin/doc.xgo` in the selected XGo module. Its source
+directory must be available when regenerating the archive.
 
 # Testing conventions
 

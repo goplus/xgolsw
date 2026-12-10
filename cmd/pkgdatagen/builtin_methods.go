@@ -4,7 +4,6 @@ import (
 	"archive/zip"
 	"fmt"
 	"io"
-	"path"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -59,9 +58,15 @@ func builtinMethodCalls(filename string) (string, error) {
 		if err != nil {
 			return "", fmt.Errorf("invalid import in XGo builtin documentation: %w", err)
 		}
-		name := path.Base(importPath)
+		var name string
 		if spec.Name != nil {
 			name = spec.Name.Name
+		} else {
+			output, err := execGo("list", "-f", "{{.Name}}", importPath)
+			if err != nil {
+				return "", fmt.Errorf("failed to resolve XGo builtin documentation import %q: %w", importPath, err)
+			}
+			name = strings.TrimSpace(string(output))
 		}
 		importNames[i] = name
 		if importPath == "io" {

@@ -125,10 +125,29 @@ func (s string) ContainsAll(parts ...string) bool
 		require.NoError(t, err)
 	})
 
+	t.Run("DeclaredPackageName", func(t *testing.T) {
+		filename := filepath.Join(t.TempDir(), "doc.xgo")
+		require.NoError(t, os.WriteFile(filename, []byte(`package builtin
+
+import "math/rand/v2"
+
+func (s string) Pick(source rand.Source) string
+`), 0o644))
+		source, err := builtinMethodCalls(filename)
+		require.NoError(t, err)
+		assert.Contains(t, source, `import "math/rand/v2"`)
+		assert.Contains(t, source, "source rand.Source")
+	})
+
 	for _, tt := range []struct {
 		name, source, wantError string
 	}{
 		{name: "InvalidSource", source: "package", wantError: "failed to parse XGo builtin documentation"},
+		{
+			name:      "UnresolvedImport",
+			source:    "package builtin\nimport \"xgolswtestmissing\"\nfunc (s string) Len() int\n",
+			wantError: `failed to resolve XGo builtin documentation import "xgolswtestmissing"`,
+		},
 		{name: "NoMethods", source: "package builtin\nfunc Echo(v any)\n", wantError: "no builtin methods"},
 		{
 			name: "UnnamedReceiver", source: "package builtin\nfunc (string) ToUpper() string\n",
