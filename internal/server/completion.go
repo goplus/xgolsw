@@ -7,6 +7,8 @@ import (
 	"iter"
 	"path"
 	"slices"
+	"strings"
+	"sync"
 	"unicode"
 
 	"github.com/goplus/gogen"
@@ -159,19 +161,19 @@ type completionContext struct {
 
 	kind completionKind
 
-	enclosingNode       ast.Node
-	enclosingCallExpr   *ast.CallExpr
-	calleeCall          *ast.CallExpr
-	selectorExpr        *ast.SelectorExpr
-	expectedTypes       []gotypes.Type
-	unqualifiedTypeArgs []gotypes.Type
-	writtenValues       map[ast.Expr]gotypes.TypeAndValue
-	enumContext         enumIdentContext
-	expectedStructType  *gotypes.Struct
-	compositeLitType    gotypes.Type
-	assignTargets       []gotypes.Object
-	declValueSpec       *ast.ValueSpec
-	returnIndex         int
+	enclosingNode      ast.Node
+	enclosingCallExpr  *ast.CallExpr
+	calleeCall         *ast.CallExpr
+	selectorExpr       *ast.SelectorExpr
+	expectedTypes      []gotypes.Type
+	indexedTypeArgs    []gotypes.Type
+	writtenValues      map[ast.Expr]gotypes.TypeAndValue
+	enumContext        enumIdentContext
+	expectedStructType *gotypes.Struct
+	compositeLitType   gotypes.Type
+	assignTargets      []gotypes.Object
+	declValueSpec      *ast.ValueSpec
+	returnIndex        int
 
 	inStringLit             bool
 	stringLit               *ast.BasicLit
@@ -357,7 +359,7 @@ func (ctx *completionContext) analyze() {
 		ctx.itemSet.callResult = false
 	}
 	if ctx.kind != completionKindDot {
-		ctx.unqualifiedTypeArgs = ctx.indexedCompletionTypeArguments(path)
+		ctx.indexedTypeArgs = ctx.indexedCompletionTypeArguments(path)
 	}
 	if ctx.kind == completionKindUnknown {
 		switch {
@@ -889,7 +891,7 @@ func (ctx *completionContext) collectGeneral() error {
 	seenTypes := make(map[string]bool)
 	seenQualifiers := make(map[string]bool)
 	memberNames := make(map[string]bool)
-	autoProperty := ctx.unqualifiedTypeArgs == nil && !ctx.itemSet.callResult &&
+	autoProperty := ctx.indexedTypeArgs == nil && !ctx.itemSet.callResult &&
 		(ctx.valueExpression || ctx.kind == completionKindDecl)
 	packageResolver := autoPropertyResolver{proj: ctx.proj}
 	addDefinitions := func(seen map[string]bool, defs ...symbolDefinition) {
@@ -897,12 +899,12 @@ func (ctx *completionContext) collectGeneral() error {
 			defs = ctx.appendPackagePropertyDefinitions(&packageResolver, defs)
 		}
 		for _, def := range defs {
-			if ctx.unqualifiedTypeArgs != nil {
+			if ctx.indexedTypeArgs != nil {
 				if fun, ok := def.SourceObject.(*gotypes.Func); ok && (ctx.typeExpression || fun.Signature().Recv() != nil) {
 					continue
 				}
 				var ok bool
-				if def, ok = ctx.indexedPackageDefinition(&packageResolver, def, ctx.unqualifiedTypeArgs); !ok {
+				if def, ok = ctx.indexedPackageDefinition(&packageResolver, def, ctx.indexedTypeArgs); !ok {
 					continue
 				}
 			} else if source, ok := def.SourceObject.(*gotypes.Func); ok && source.Signature().Recv() == nil {
@@ -1123,18 +1125,21 @@ func (ctx *completionContext) collectDot() error {
 	path, _ := xgoutil.PathEnclosingInterval(ctx.astFile, ctx.selectorExpr.Pos(), ctx.selectorExpr.End())
 	if !ctx.itemSet.callResult {
 		ctx.itemSet.setExpectedTypes(expectedExprTypes(ctx.typeInfo, path))
-	} else if call, ok := ctx.enclosingNode.(*ast.CallExpr); ok {
-		// A conversion callee still needs type completion.
-		if isType, _ := xgoutil.IsTypeExpr(ctx.typeInfo, xgoutil.CallExprFun(ctx.calleeCall)); !isType && !ctx.setCallResultContext(call) {
-			ctx.setCallArgumentResultContext(call, path)
+	}
+	ctx.indexedTypeArgs = ctx.indexedCompletionTypeArguments(path)
+	if ctx.itemSet.callResult {
+		if isType, _ := xgoutil.IsTypeExpr(ctx.typeInfo, xgoutil.CallExprFun(ctx.calleeCall)); !isType {
+			call, _ := ctx.enclosingNode.(*ast.CallExpr)
+			if call == nil || !ctx.setCallResultContext(call) {
+				ctx.setCallValueResultContext(call, path)
+			}
 		}
 	}
 
 	if ident, ok := ctx.selectorExpr.X.(*ast.Ident); ok {
 		if pkgName := ctx.selectorPackage(ident, ctx.typeExpression); pkgName != nil {
-			typeArgs := ctx.indexedCompletionTypeArguments(path)
 			ctx.configureFunctionOverviews()
-			ctx.collectPackageMembers(pkgName.Imported(), typeArgs)
+			ctx.collectPackageMembers(pkgName.Imported(), ctx.indexedTypeArgs)
 			return nil
 		}
 	}
@@ -1150,7 +1155,7 @@ func (ctx *completionContext) collectDot() error {
 	isType, _ := xgoutil.IsTypeExpr(ctx.typeInfo, ctx.selectorExpr.X)
 	var typeArgs []gotypes.Type
 	if isType {
-		typeArgs = ctx.indexedCompletionTypeArguments(path)
+		typeArgs = ctx.indexedTypeArgs
 	}
 	ctx.configureFunctionOverviews()
 
@@ -1421,8 +1426,8 @@ func (ctx *completionContext) collectCall() error {
 }
 
 // setCallResultContext handles completion when the outer call can consume
-// multiple results from the inner callable. It reports whether to skip
-// setCallArgumentResultContext.
+// multiple results from the inner callable. It reports whether it handled
+// the result context.
 func (ctx *completionContext) setCallResultContext(call *ast.CallExpr) bool {
 	if !ctx.itemSet.callResult || len(call.Args) == 0 || len(call.Kwargs) != 0 || call.Ellipsis.IsValid() ||
 		ctx.inFuncDecorator && call == ctx.enclosingCallExpr {
@@ -1476,7 +1481,7 @@ func (ctx *completionContext) setCallResultContext(call *ast.CallExpr) bool {
 	}
 
 	ctx.expectedTypes = nil
-	ctx.filterCallResults(false, func(results *gotypes.Tuple) bool {
+	ctx.filterCallResults(false, true, func(results *gotypes.Tuple) bool {
 		return slices.ContainsFunc(consumers, func(candidate callOverload) bool {
 			return candidate.matchesCallResults(ctx.typeInfo, call, results)
 		})
@@ -1484,57 +1489,55 @@ func (ctx *completionContext) setCallResultContext(call *ast.CallExpr) bool {
 	return true
 }
 
-// setCallArgumentResultContext constrains the inner callable using its
-// result's argument or expression context.
-func (ctx *completionContext) setCallArgumentResultContext(call *ast.CallExpr, path []ast.Node) {
+// setCallValueResultContext constrains an explicit callee using the value
+// produced by the whole expression containing its call.
+func (ctx *completionContext) setCallValueResultContext(call *ast.CallExpr, path []ast.Node) {
 	index := slices.Index(path, ast.Node(ctx.calleeCall))
 	if index < 0 {
 		return
 	}
-	path = path[index:]
-	parents := path[1:]
-	outer := slices.IndexFunc(parents, func(node ast.Node) bool {
-		return callExprFromNode(ctx.typeInfo, node) == call
-	})
-	if outer < 0 {
-		return
-	}
-
-	var arg ast.Expr = ctx.calleeCall
-	var tuple *ast.TupleLit
-	var wrap *ast.ErrWrapExpr
-	var binaryResultType func(gotypes.Type) gotypes.Type
-	for _, node := range parents[:outer] {
-		switch node := node.(type) {
-		case *ast.ParenExpr:
-			arg = node
-			continue
-		case *ast.KwargExpr:
-			// The call resolves the keyword's value expression.
-			continue
-		case *ast.ErrWrapExpr:
-			if node.X == arg && wrap == nil && binaryResultType == nil {
-				arg, wrap = node, node
-				continue
-			}
-		case *ast.BinaryExpr:
-			if binaryResultType == nil {
-				binaryResultType = ctx.binaryCallResultType(node, arg)
-				if binaryResultType != nil {
-					arg = node
-					continue
-				}
-			}
-		case *ast.TupleLit:
-			if len(call.Args) == 1 && call.Args[0] == node {
-				tuple = node
-				continue
-			}
+	valuePath, operations := ctx.callResultOperations(path[index:])
+	arg := valuePath[0].(ast.Expr)
+	parents := valuePath[1:]
+	if len(parents) > 0 {
+		if keyword, ok := parents[0].(*ast.KwargExpr); ok && keyword.Value == arg {
+			parents = parents[1:]
 		}
-		ctx.itemSet.setExpectedTypes(expectedExprTypes(ctx.typeInfo, path))
+	}
+	var tuple *ast.TupleLit
+	if call != nil && len(parents) > 0 {
+		if literal, ok := parents[0].(*ast.TupleLit); ok && len(call.Args) == 1 && call.Args[0] == literal {
+			tuple = literal
+			parents = parents[1:]
+		}
+	}
+	var matches func(gotypes.Type) bool
+	var prefilterNative bool
+	checkWrittenArgs := true
+	if call != nil && len(parents) > 0 && callExprFromNode(ctx.typeInfo, parents[0]) == call {
+		matches, prefilterNative = ctx.callArgumentResultMatcher(call, arg, tuple, valuePath)
+	} else if want := expectedCalleeResultTypes(ctx.typeInfo, ctx.innermostScope, valuePath); len(want) > 0 {
+		// Keep the broader list when only a single result's arity is known.
+		checkWrittenArgs = len(operations) != 0 || len(want) != 1 || !gotypes.Identical(want[0], gotypes.Universe.Lookup("any").Type())
+		matches = func(result gotypes.Type) bool {
+			return slices.ContainsFunc(want, func(typ gotypes.Type) bool {
+				return callResultMatchesType(ctx.typeInfo, result, typ)
+			})
+		}
+	}
+	if matches == nil && len(operations) == 0 {
 		return
 	}
+	ctx.filterCallResults(prefilterNative && len(operations) == 0, checkWrittenArgs, func(results *gotypes.Tuple) bool {
+		result := applyCallResultOperations(results, operations)
+		return xgoutil.IsValidType(result) && (matches == nil || matches(result))
+	})
+}
 
+// callArgumentResultMatcher checks the proposed value against the outer call's
+// viable signatures. It also reports whether a native conversion can be
+// filtered before checking its operand.
+func (ctx *completionContext) callArgumentResultMatcher(call *ast.CallExpr, arg ast.Expr, tuple *ast.TupleLit, path []ast.Node) (func(gotypes.Type) bool, bool) {
 	type argumentConstraint struct {
 		typ      gotypes.Type
 		overload callOverload
@@ -1552,7 +1555,7 @@ func (ctx *completionContext) setCallArgumentResultContext(call *ast.CallExpr, p
 		}
 		// Preserve operand completion for explicit Go conversions and XGo casts.
 		if conversion || len(expected) == 0 {
-			return
+			return nil, false
 		}
 		fun, sig, params := xgoutil.ResolveCallExprSignature(ctx.typeInfo, call)
 		candidate := callOverload{object: fun, signature: sig, params: params}
@@ -1564,40 +1567,41 @@ func (ctx *completionContext) setCallArgumentResultContext(call *ast.CallExpr, p
 	// Go checks their operands. Keep inference and expression checks after
 	// conversion validation.
 	prefilterNative := false
-	if wrap == nil && binaryResultType == nil && len(constraints) == 1 {
+	if len(constraints) == 1 {
 		constraint := constraints[0]
 		sig, fun := constraint.overload.signature, constraint.overload.function()
 		prefilterNative = (sig == nil || sig.TypeParams().Len() == 0) &&
 			(fun == nil || fun.Signature().TypeParams().Len() == 0) && xgoutil.TypeInitializer(constraint.typ) == nil
 	}
-	ctx.filterCallResults(prefilterNative, func(results *gotypes.Tuple) bool {
-		if wrap != nil {
-			errorType := gotypes.Universe.Lookup("error").Type()
-			if results.Len() != 2 || !gotypes.AssignableTo(results.At(1).Type(), errorType) {
-				return false
+	pendingTypes := sync.OnceValue(func() []gotypes.Type {
+		var inferer xgoutil.CallExprSignatureInferer
+		want := make([]gotypes.Type, len(constraints))
+		for i, constraint := range constraints {
+			want[i] = constraint.typ
+			if tuple == nil {
+				want[i] = constraint.overload.pendingArgumentType(ctx.typeInfo, &inferer, call, arg, constraint.typ)
 			}
-			if wrap.Default != nil && !callValueArgMatchesType(ctx.typeInfo, wrap.Default, results.At(0).Type(), nil) {
-				return false
-			}
-		} else if results.Len() != 1 {
+		}
+		return want
+	})
+	return func(result gotypes.Type) bool {
+		if _, multiple := result.(*gotypes.Tuple); multiple {
 			return false
 		}
-		result := results.At(0).Type()
-		if binaryResultType != nil {
-			result = binaryResultType(result)
-			if !xgoutil.IsValidType(result) {
-				return false
-			}
+		if _, pending := result.(*unresolvedCallResult); pending {
+			return slices.ContainsFunc(pendingTypes(), func(want gotypes.Type) bool {
+				return callResultValueMatches(ctx.typeInfo, result, want, nil)
+			})
 		}
 		return slices.ContainsFunc(constraints, func(constraint argumentConstraint) bool {
 			return constraint.overload.matchesArgumentResult(ctx.typeInfo, call, arg, result, constraint.typ)
 		})
-	})
+	}, prefilterNative
 }
 
-// filterCallResults checks a candidate's results after applying the written
-// arguments of the inner call to its signature.
-func (ctx *completionContext) filterCallResults(prefilterNative bool, matches func(*gotypes.Tuple) bool) {
+// filterCallResults checks a candidate's call result after applying the written
+// arguments to its signature.
+func (ctx *completionContext) filterCallResults(prefilterNative, checkWrittenArgs bool, matches func(*gotypes.Tuple) bool) {
 	// The surrounding call sees the same argument for identical result types.
 	// Cache the common single and paired results without using tuple identity.
 	var resultMatches map[[2]gotypes.Type]bool
@@ -1625,9 +1629,23 @@ func (ctx *completionContext) filterCallResults(prefilterNative bool, matches fu
 	ident := xgoutil.CallExprFunIdent(ctx.calleeCall)
 	overload := types.ObjectOrigin(ctx.typeInfo.Overloads[ident])
 	selected := types.ObjectOrigin(xgoutil.CallExprImplementation(ctx.typeInfo, ctx.calleeCall))
+	selectedFunc, _ := selected.(*gotypes.Func)
 	recorded := ctx.typeInfo.TypeOf(ctx.calleeCall)
+	// An incomplete sparse overload can record a synthetic placeholder.
+	hasRecordedSelection := previous == nil && overload != nil && selected != nil && selected != overload &&
+		!xgoutil.IsOverloadPlaceholder(selectedFunc) && xgoutil.IsValidType(recorded)
 	resolver := autoPropertyResolver{proj: ctx.proj}
 	var inferer xgoutil.CallExprSignatureInferer
+	checkArgs := checkWrittenArgs && ctx.hasWrittenCallArguments()
+	directSelector := ctx.selectorExpr != nil && astutil.Unparen(xgoutil.CallExprFun(ctx.calleeCall)) == ctx.selectorExpr
+	indexedArgs := ctx.indexedTypeArgs
+	writtenInfo := sync.OnceValue(func() *types.Info { return ctx.writtenCallInfo(&resolver) })
+	info := ctx.typeInfo
+	if checkArgs && directSelector {
+		info = writtenInfo()
+	}
+	selectOverload := directSelector && checkArgs && canSelectCompletionOverload(info, ctx.calleeCall)
+	var selections map[*gotypes.Func]callOverload
 	var matchesNativeType func(gotypes.Type) bool
 	if prefilterNative {
 		matchesNativeType = func(typ gotypes.Type) bool {
@@ -1637,19 +1655,57 @@ func (ctx *completionContext) filterCallResults(prefilterNative bool, matches fu
 	ctx.itemSet.isCompatibleWithCallResults = func(sig *gotypes.Signature, def symbolDefinition) bool {
 		if _, isType := def.SourceObject.(*gotypes.TypeName); isType && !knownCallee && previous == nil {
 			value := ctx.writtenConversionTo(&resolver, ctx.calleeCall, def.TypeHint, matchesNativeType)
-			if !xgoutil.IsValidType(value.Type) {
-				return false
-			}
-			return matchesResults(callResultTuple(value.Type))
+			return xgoutil.IsValidType(value.Type) && matchesResults(callResultTuple(value.Type))
 		}
-		// The current overload spelling keeps the compiler's selected
-		// implementation when the written arguments stay the same.
-		if previous == nil && overload != nil && selected != nil && selected != overload && xgoutil.IsValidType(recorded) &&
-			types.ObjectOrigin(def.SourceObject) == overload {
+		// The current spelling keeps its selected implementation while
+		// the written arguments stay the same.
+		if hasRecordedSelection && types.ObjectOrigin(def.SourceObject) == overload {
 			return types.ObjectOrigin(def.Implementation) == selected && matchesResults(callResultTuple(recorded))
 		}
-		sig = ctx.completionCallSignature(&inferer, sig, def.Implementation, def.parameterBinding)
-		return sig != nil && (previous == nil || previous(sig, def)) && matchesResults(sig.Results())
+		if !checkWrittenArgs {
+			return sig != nil && (previous == nil || previous(sig, def)) && matchesResults(sig.Results())
+		}
+		if group, ok := def.SourceObject.(*gotypes.Func); selectOverload && ok && def.Implementation != group {
+			selection, cached := selections[group]
+			if !cached {
+				selection = ctx.selectCompletionOverload(info, &inferer, group, def)
+				if selections == nil {
+					selections = make(map[*gotypes.Func]callOverload)
+				}
+				selections[group] = selection
+			}
+			if selection.object != nil {
+				return types.ObjectOrigin(def.Implementation) == types.ObjectOrigin(selection.object) &&
+					(previous == nil || previous(selection.signature, def)) && matchesResults(selection.signature.Results())
+			}
+		}
+		edited := (checkArgs || len(indexedArgs) != 0) && ctx.matchesEditedCallee(def)
+		candidateInfo := info
+		if checkArgs && len(indexedArgs) != 0 {
+			if fun := def.function(); fun != nil && len(indexedArgs) == fun.Signature().TypeParams().Len() {
+				candidateInfo = writtenInfo()
+			}
+		}
+		candidate := ctx.resolveCompletionCall(candidateInfo, &inferer, sig, def, checkArgs, edited)
+		sig = candidate.signature
+		if sig == nil || previous != nil && !previous(sig, def) {
+			return false
+		}
+		if sig.TypeParams().Len() != 0 &&
+			(directSelector || edited && len(indexedArgs) > 0 && len(indexedArgs) < sig.TypeParams().Len()) {
+			written := indexedArgs
+			if directSelector {
+				if count := xgoutil.NormalizedCallExprTypeArgCount(candidate.function(), candidate.params); count > 0 {
+					args, _ := xgoutil.CallExprArgsForSignature(info, ctx.calleeCall, sig, candidate.params)
+					written = ctx.resolveTypeArguments(args[:min(len(args), count)], false)
+				}
+			}
+			if results, ok := ctx.incompleteCallResults(writtenInfo, &resolver, &inferer, candidate, written, checkArgs, !directSelector); ok {
+				return matchesResults(results)
+			}
+			return false
+		}
+		return matchesResults(sig.Results())
 	}
 }
 
@@ -1661,25 +1717,149 @@ func callResultTuple(typ gotypes.Type) *gotypes.Tuple {
 	return gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", typ))
 }
 
-// completionCallSignature applies the inner call's written arguments to a
-// generic completion candidate.
-func (ctx *completionContext) completionCallSignature(inferer *xgoutil.CallExprSignatureInferer, sig *gotypes.Signature, implementation gotypes.Object, binding *gotypes.Func) *gotypes.Signature {
-	if sig == nil || sig.TypeParams().Len() == 0 {
-		return sig
+// canSelectCompletionOverload reports whether the written operands can be
+// compared in resolution order without first lowering them for each overload.
+func canSelectCompletionOverload(info *types.Info, call *ast.CallExpr) bool {
+	if len(call.Kwargs) != 0 {
+		return false
 	}
+	for _, arg := range call.Args {
+		if !hasIndependentCallOperandType(info, arg) {
+			return false
+		}
+	}
+	return true
+}
+
+// hasIndependentCallOperandType reports whether a known operand can be
+// compared before lowering it for a candidate's parameter.
+func hasIndependentCallOperandType(info *types.Info, arg ast.Expr) bool {
+	switch operand := astutil.Unparen(arg).(type) {
+	case *ast.ArrowExpr, *ast.LambdaExpr, *ast.MatrixLit, *ast.NumberUnitLit, *ast.SliceLit, *ast.TupleLit:
+		return false
+	case *ast.CompositeLit:
+		if operand.Type == nil {
+			return false
+		}
+	}
+	return xgoutil.IsValidType(info.TypeOf(arg))
+}
+
+// selectCompletionOverload finds the first applicable implementation before
+// its return values are checked against the surrounding code.
+func (ctx *completionContext) selectCompletionOverload(info *types.Info, inferer *xgoutil.CallExprSignatureInferer, group *gotypes.Func, def symbolDefinition) callOverload {
+	implementations := xgoutil.OverloadImplementations(group)
+	if implementations == nil {
+		return callOverload{}
+	}
+	for implementation, binding := range implementations {
+		def.Implementation, def.parameterBinding = implementation, binding
+		candidate := ctx.resolveCompletionCall(info, inferer, signatureType(implementation.Type()), def, true, false)
+		if candidate.signature == nil {
+			continue
+		}
+		if candidate.signature.TypeParams().Len() != 0 {
+			// An earlier generic candidate can still win when inference is incomplete.
+			break
+		}
+		return candidate
+	}
+	return callOverload{}
+}
+
+// resolveCompletionCall applies the inner call's written arguments to a
+// completion candidate. A nil signature rejects the candidate.
+func (ctx *completionContext) resolveCompletionCall(info *types.Info, inferer *xgoutil.CallExprSignatureInferer, sig *gotypes.Signature, def symbolDefinition, checkArgs, allowMissing bool) callOverload {
+	candidate := callOverload{object: def.Implementation, signature: sig}
+	if sig == nil || sig.TypeParams().Len() == 0 && !checkArgs {
+		return candidate
+	}
+	fun := candidate.function()
 	params := sig.Params()
-	if implementation != nil {
-		if resolved, visible := xgoutil.ResolveCallableSignatureForCall(ctx.typeInfo, ctx.calleeCall, implementation, binding); resolved != nil {
+	if impl := def.Implementation; impl != nil && signatureType(impl.Type()) == sig {
+		source, _ := def.SourceObject.(*gotypes.Func)
+		if resolved, visible := xgoutil.ResolveCandidateCallSignature(info, ctx.calleeCall, impl, source, def.parameterBinding, def.CompletionItemInsertText); resolved != nil {
 			sig, params = resolved, visible
+		} else if sig.TypeParams().Len() == 0 {
+			return candidate
 		}
 	}
-	if sig.TypeParams().Len() != 0 {
-		fun, _ := implementation.(*gotypes.Func)
-		if inferred, checked := inferer.Infer(ctx.typeInfo, ctx.calleeCall, fun, sig, params, nil, nil); checked {
-			return inferred
+	if sig.TypeParams().Len() > 0 {
+		if inferred, checked := inferer.Infer(info, ctx.calleeCall, fun, sig, params, nil, nil); checked {
+			candidate.signature = inferred
+			return candidate
+		}
+		if checkArgs && astutil.Unparen(xgoutil.CallExprFun(ctx.calleeCall)) == ctx.selectorExpr &&
+			!ctx.matchesIncompleteGenericArity(info, sig, params, fun, allowMissing) {
+			return callOverload{}
+		}
+		candidate.signature, candidate.params = sig, params
+		return candidate
+	}
+	candidate.signature, candidate.params = sig, params
+	if checkArgs {
+		if _, _, matches := candidate.matchSourceArgs(info, ctx.calleeCall, nil, !allowMissing, nil); !matches {
+			return callOverload{}
 		}
 	}
-	return sig
+	return candidate
+}
+
+// matchesIncompleteGenericArity checks a generic call whose type arguments
+// could not be inferred. The current callee can still be missing arguments.
+func (ctx *completionContext) matchesIncompleteGenericArity(info *types.Info, sig *gotypes.Signature, params *gotypes.Tuple, fun *gotypes.Func, allowMissing bool) bool {
+	call := ctx.calleeCall
+	args, ellipsis := xgoutil.CallExprArgsForSignature(info, call, sig, params)
+	count := callArgumentSlots(call, args)
+	if ellipsis {
+		return sig.Variadic() && count == params.Len()
+	}
+	if !sig.Variadic() && count > params.Len() {
+		return false
+	}
+	typeArgCount := xgoutil.NormalizedCallExprTypeArgCount(fun, params)
+	for _, arg := range args[:min(typeArgCount, len(args))] {
+		if isType, known := xgoutil.IsTypeExpr(info, arg); known && !isType {
+			return false
+		}
+	}
+	return allowMissing || count >= xgoutil.RequiredParamCount(info, sig, params, typeArgCount)
+}
+
+// matchesEditedCallee reports whether the candidate is the current selector
+// spelling or completes its unresolved name.
+func (ctx *completionContext) matchesEditedCallee(def symbolDefinition) bool {
+	if ctx.selectorExpr == nil {
+		return false
+	}
+	sel := ctx.selectorExpr.Sel
+	written := xgoutil.MemberAliasName(sel.Name)
+	name := xgoutil.MemberAliasName(def.CompletionItemInsertText)
+	return name == written || written != "" && strings.HasPrefix(name, written) && ctx.typeInfo.SourceObjectOf(sel) == nil
+}
+
+// hasWrittenCallArguments reports whether a closed argument list contains
+// written operands. An empty list still allows the user to add arguments.
+func (ctx *completionContext) hasWrittenCallArguments() bool {
+	call := ctx.calleeCall
+	if len(call.Args) == 0 && len(call.Kwargs) == 0 || !call.Rparen.IsValid() {
+		return false
+	}
+	end := ctx.tokenFile.Offset(call.Rparen)
+	if end >= len(ctx.astFile.Code) || ctx.astFile.Code[end] != ')' {
+		return false
+	}
+	for _, arg := range call.Args {
+		if _, missing := astutil.Unparen(arg).(*ast.BadExpr); missing {
+			return false
+		}
+	}
+	for _, kwarg := range call.Kwargs {
+		if _, missing := astutil.Unparen(kwarg.Value).(*ast.BadExpr); missing {
+			return false
+		}
+	}
+	return true
 }
 
 // collectFuncDecoratorCall collects completions for a decorator's explicit

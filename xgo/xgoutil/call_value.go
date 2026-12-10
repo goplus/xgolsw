@@ -36,6 +36,16 @@ func CallValueTypeMatches(info *types.Info, value gotypes.TypeAndValue, want got
 	return callValueTypeMatches(info, value, want, nil)
 }
 
+// CallCompositeLiteralType restores the written type of an explicit composite
+// literal and applies the pointer conversion for the candidate parameter.
+func CallCompositeLiteralType(recorded, want gotypes.Type) gotypes.Type {
+	typ := DerefType(recorded)
+	if ptr, ok := want.(*gotypes.Pointer); ok && gotypes.Identical(typ, ptr.Elem()) {
+		return want
+	}
+	return typ
+}
+
 // callValueTypeMatches checks assignability for a known operand. The active
 // initializers prevent cycles when checking incomplete declarations.
 func callValueTypeMatches(info *types.Info, value gotypes.TypeAndValue, want gotypes.Type, initializers []gotypes.Object) bool {

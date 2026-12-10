@@ -320,6 +320,40 @@ func TestServerTextDocumentCompletionBuiltinMethodSignatures(t *testing.T) {
 	}
 }
 
+func TestServerBuiltinMethodCalleeCompletion(t *testing.T) {
+	for _, tt := range []struct {
+		name, source, present string
+		absent                []string
+	}{
+		{
+			name:    "Assignment",
+			source:  "var n int\nvalue := \"abc\"\nn = value.|len()\n",
+			present: "len",
+			absent:  []string{"toUpper", "fields"},
+		},
+		{
+			name:    "WrittenArgument",
+			source:  "func use(int) {}\nvalue := \"abc\"\nuse(value.|index(\"a\"))\n",
+			present: "index",
+			absent:  []string{"len", "indexByte", "toUpper"},
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, tt.source)
+			s := newBuiltinMethodTestServer(t, map[string][]byte{filename: []byte(source)})
+			_, err := s.requestProject().TypeInfo()
+			require.NoError(t, err)
+
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			assert.Contains(t, labels, tt.present)
+			for _, label := range tt.absent {
+				assert.NotContains(t, labels, label)
+			}
+		})
+	}
+}
+
 func TestServerTextDocumentCompletionBuiltinMethodsWithoutDependencies(t *testing.T) {
 	const filename = "main.xgo"
 	source, pos := typeDisplayTestSource(t, "value := \"abc\"\nvalue.|\n")

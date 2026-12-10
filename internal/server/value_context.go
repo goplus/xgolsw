@@ -595,6 +595,96 @@ func expectedExprTypes(info *types.Info, path []ast.Node) []gotypes.Type {
 	return nil
 }
 
+// expectedCalleeResultTypes resolves a call's surrounding value context.
+// A blank or newly inferred destination constrains arity without constraining
+// the corresponding result's type.
+func expectedCalleeResultTypes(info *types.Info, scope *gotypes.Scope, path []ast.Node) []gotypes.Type {
+	if len(path) < 2 {
+		return nil
+	}
+	target := path[0].(ast.Expr)
+	if call := callExprFromNode(info, path[1]); call != nil && (target == call.Fun || target == xgoutil.CallExprFun(call)) {
+		// The current function result is itself being called. Its recorded
+		// signature would constrain replacements to the old choice.
+		return nil
+	}
+	anyType := gotypes.Universe.Lookup("any").Type()
+	switch node := path[1].(type) {
+	case *ast.ParenExpr:
+		return expectedCalleeResultTypes(info, scope, path[1:])
+	case *ast.AssignStmt:
+		// Compound assignments select an operator that can take a different
+		// right operand type from the left operand.
+		if node.Tok != token.ASSIGN && node.Tok != token.DEFINE {
+			return nil
+		}
+		index := slices.Index(node.Rhs, target)
+		if index >= 0 {
+			targets := make([]gotypes.Type, len(node.Lhs))
+			for i, lhs := range node.Lhs {
+				typ := info.TypeOf(lhs)
+				if ident, ok := lhs.(*ast.Ident); ok {
+					switch {
+					case ident.Name == "_" || node.Tok == token.DEFINE && info.Defs[ident] != nil:
+						typ = anyType
+					case node.Tok == token.DEFINE && !xgoutil.IsValidType(typ):
+						// XGo can omit a reused name from both Defs and Uses.
+						if owner, obj := scope.LookupParent(ident.Name, ident.Pos()); owner == scope {
+							typ = obj.Type()
+						} else {
+							typ = anyType
+						}
+					}
+				}
+				targets[i] = typ
+			}
+			return validExpectedType(valueListType(len(node.Rhs), index, targets))
+		}
+	case *ast.ValueSpec:
+		if index := slices.Index(node.Values, target); index >= 0 && node.Type == nil {
+			targets := make([]gotypes.Type, len(node.Names))
+			for i := range targets {
+				targets[i] = anyType
+			}
+			return validExpectedType(valueListType(len(node.Values), index, targets))
+		}
+	case *ast.SliceLit, *ast.MatrixLit, *ast.TupleLit, *ast.CompositeLit:
+		return expectedCalleeElementTypes(info, scope, target, target, path[1:])
+	case *ast.KeyValueExpr:
+		if len(path) > 2 {
+			if _, ok := path[2].(*ast.CompositeLit); ok {
+				return expectedCalleeElementTypes(info, scope, target, node, path[2:])
+			}
+		}
+	}
+	return expectedExprTypes(info, path)
+}
+
+// expectedCalleeElementTypes gets a literal element's type from its written
+// container type or its surrounding context. An inferred container can change
+// when the caller replaces the element.
+func expectedCalleeElementTypes(info *types.Info, scope *gotypes.Scope, target ast.Expr, parent ast.Node, path []ast.Node) []gotypes.Type {
+	literal := path[0]
+	var containers []gotypes.Type
+	if composite, ok := literal.(*ast.CompositeLit); ok {
+		containers = validExpectedType(info.TypeOf(composite.Type))
+	}
+	if len(containers) == 0 {
+		containers = expectedCalleeResultTypes(info, scope, path)
+	}
+	var elementTypes []gotypes.Type
+	for _, container := range containers {
+		elementTypes = append(elementTypes, validExpectedType(literalTargetType(literal, container, target, parent))...)
+	}
+	if _, tuple := literal.(*ast.TupleLit); tuple {
+		elementTypes = append(elementTypes, expandedTupleArgumentTypes(info, path, target)...)
+	}
+	if len(elementTypes) == 0 {
+		return []gotypes.Type{gotypes.Universe.Lookup("any").Type()}
+	}
+	return deduplicateTypes(elementTypes)
+}
+
 // valueOperands returns the direct value expressions of a node. Call arguments
 // and literal elements have separate parameter and element mappings.
 func valueOperands(info *types.Info, node ast.Node) []ast.Expr {

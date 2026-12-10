@@ -351,8 +351,15 @@ func ResolveCallableSignatureForCall(info *types.Info, expr *ast.CallExpr, obj g
 	if info != nil && expr != nil {
 		source, _ = info.SourceObjectOf(CallExprFunIdent(expr)).(*gotypes.Func)
 	}
+	return ResolveCandidateCallSignature(info, expr, obj, source, binding, "")
+}
+
+// ResolveCandidateCallSignature resolves a replacement callee using the
+// candidate's source declaration and spelling with the call's written arguments.
+// An empty spelling uses the written callee name.
+func ResolveCandidateCallSignature(info *types.Info, expr *ast.CallExpr, obj gotypes.Object, source, binding *gotypes.Func, spelling string) (*gotypes.Signature, *gotypes.Tuple) {
 	if fun, ok := obj.(*gotypes.Func); ok {
-		return resolveFuncSignatureForCall(info, expr, fun, cmp.Or(source, binding), binding)
+		return resolveFuncSignatureForCall(info, expr, fun, cmp.Or(source, binding), binding, spelling)
 	}
 	if sel, ok := callExprCallee(expr).(*ast.SelectorExpr); ok && info != nil {
 		if isType, _ := IsTypeExpr(info, sel.X); isType {
@@ -453,7 +460,7 @@ func ResolveFuncSignatureForCall(typeInfo *types.Info, expr *ast.CallExpr, fun *
 }
 
 // resolveFuncSignatureForCall resolves a function with its parameter binding.
-func resolveFuncSignatureForCall(typeInfo *types.Info, expr *ast.CallExpr, fun, source, binding *gotypes.Func) (sig *gotypes.Signature, params *gotypes.Tuple) {
+func resolveFuncSignatureForCall(typeInfo *types.Info, expr *ast.CallExpr, fun, source, binding *gotypes.Func, spelling string) (sig *gotypes.Signature, params *gotypes.Tuple) {
 	if expr == nil || fun == nil || IsOverloadPlaceholder(fun) {
 		return nil, nil
 	}
@@ -489,15 +496,20 @@ func resolveFuncSignatureForCall(typeInfo *types.Info, expr *ast.CallExpr, fun, 
 		return nil, nil
 	}
 	// Selecting a template through its type can expose the explicit receiver.
+	usesXGoParams := paramOffset > 0 || isXGox
 	encoded := paramOffset > 0 && !isXGox && typeReceiver != nil
-	if !encoded && (paramOffset > 0 || isXGox) {
-		if ident := CallExprFunIdent(expr); ident != nil {
-			encoded = ReferencesEncodedFuncName(fun, ident.Name)
+	ident := CallExprFunIdent(expr)
+	if !encoded && usesXGoParams {
+		name := spelling
+		if name == "" && ident != nil {
+			name = ident.Name
 		}
+		encoded = ReferencesEncodedFuncName(fun, name)
 	}
 	// The callee type can include generic instantiation or a method expression's
 	// receiver. Other overload candidates retain their declaration types.
-	if typeInfo != nil && (encoded || paramOffset == 0 && !isXGox) && FuncFromCallExpr(typeInfo, expr) == fun {
+	if typeInfo != nil && (spelling == "" || typeInfo.SourceObjectOf(ident) == source) &&
+		(encoded || !usesXGoParams) && FuncFromCallExpr(typeInfo, expr) == fun {
 		if actual := callExprSignature(typeInfo, expr, sig); actual != nil {
 			sig = actual
 		}
@@ -707,8 +719,6 @@ func BindCallExprParams(info *types.Info, call *ast.CallExpr, fun *gotypes.Func,
 			bound++
 		}
 	}
-	valueCount := params.Len() - count
-	paramOffset := sig.Params().Len() - valueCount
 	var instance *gotypes.Signature
 	if bound == count && bound < len(bindings) {
 		var edited ast.Expr
@@ -731,7 +741,7 @@ func BindCallExprParams(info *types.Info, call *ast.CallExpr, fun *gotypes.Func,
 			if hasReceiver && !IsValidType(operand.Type) {
 				operand.Type = gotypes.Typ[gotypes.UntypedNil]
 			}
-			inferred, _ := inferCallExprSignature(info, call, sig, params, bindings[:bound], count, args[count:], operand, ellipsis, valueOf, nil)
+			inferred, _ := inferCallExprSignature(info, call, sig, params, bindings[:bound], count, args[count:], operand, ellipsis, edited, valueOf, nil, false)
 			if inferred != nil && receiverMatches(inferred, candidate) {
 				instance = inferred
 				break
@@ -758,15 +768,27 @@ func BindCallExprParams(info *types.Info, call *ast.CallExpr, fun *gotypes.Func,
 			return params, false
 		}
 	}
+	return InstantiatedCallExprParams(fun, params, instance), true
+}
+
+// InstantiatedCallExprParams replaces the value parameters with those of an
+// instantiated signature, preserving the source-visible parameter layout.
+func InstantiatedCallExprParams(fun *gotypes.Func, params *gotypes.Tuple, instance *gotypes.Signature) *gotypes.Tuple {
 	values := instance.Params()
+	prefix := max(NormalizedCallExprTypeArgCount(fun, params), params.Len()-values.Len())
+	if prefix == 0 && params.Len() == values.Len() {
+		return values
+	}
+	offset := values.Len() - (params.Len() - prefix)
 	vars := make([]*gotypes.Var, params.Len())
-	for i := range count {
-		vars[i] = params.At(i)
+	for i := range vars {
+		if i < prefix {
+			vars[i] = params.At(i)
+		} else {
+			vars[i] = values.At(offset + i - prefix)
+		}
 	}
-	for i := range valueCount {
-		vars[count+i] = values.At(paramOffset + i)
-	}
-	return gotypes.NewTuple(vars...), true
+	return gotypes.NewTuple(vars...)
 }
 
 // CallExprSignatureInferer reuses compiler state for generic call checks within
@@ -780,6 +802,26 @@ type CallExprSignatureInferer struct {
 // A nil signature with a true second result means the call was rejected.
 // The call and sig must be non-nil. The fun may be nil for an ordinary signature.
 func (i *CallExprSignatureInferer) Infer(info *types.Info, call *ast.CallExpr, fun *gotypes.Func, sig *gotypes.Signature, params *gotypes.Tuple, edited ast.Expr, replacement gotypes.Type) (*gotypes.Signature, bool) {
+	return i.infer(info, call, fun, sig, params, edited, replacement, nil, false)
+}
+
+// InferPartial uses the written type arguments, typed operands, and any
+// template receiver to infer a signature for an unfinished generic call.
+// An edited operand limits inference to earlier operands. A nil typeArgs
+// reads any explicit type arguments from info. The second result reports
+// whether the signature only describes which parameters can still change.
+// The call and sig must be non-nil. The fun may be nil for an ordinary signature.
+func (i *CallExprSignatureInferer) InferPartial(info *types.Info, call *ast.CallExpr, fun *gotypes.Func, sig *gotypes.Signature,
+	params *gotypes.Tuple, edited ast.Expr, typeArgs []gotypes.Type,
+) (*gotypes.Signature, bool) {
+	return i.infer(info, call, fun, sig, params, edited, nil, typeArgs, true)
+}
+
+// infer resolves the compiler's operand layout before binding type arguments.
+func (i *CallExprSignatureInferer) infer(info *types.Info, call *ast.CallExpr, fun *gotypes.Func, sig *gotypes.Signature, params *gotypes.Tuple,
+	edited ast.Expr, replacement gotypes.Type, typeArgs []gotypes.Type, partial bool,
+) (*gotypes.Signature, bool) {
+	indexed := typeparams.UnpackIndexExpr(astutil.Unparen(CallExprFun(call)))
 	if sig.TypeParams().Len() == 0 {
 		if fun == nil || fun.Signature().TypeParams().Len() == 0 || params != sig.Params() {
 			return nil, false
@@ -787,31 +829,39 @@ func (i *CallExprSignatureInferer) Infer(info *types.Info, call *ast.CallExpr, f
 		// The recorder can retain the instantiation used for a lambda.
 		// A replacement must infer again from the generic declaration.
 		decl := fun.Signature()
-		if indexed := typeparams.UnpackIndexExpr(astutil.Unparen(CallExprFun(call))); indexed != nil &&
-			len(indexed.Indices) == decl.TypeParams().Len() {
+		if indexed != nil && len(indexed.Indices) == decl.TypeParams().Len() {
 			return nil, false
 		}
 		sig, params = decl, decl.Params()
 	}
 	args, ellipsis := CallExprArgsForSignature(info, call, sig, params)
+	if partial && indexed != nil {
+		args, ellipsis = CallExprArgs(info, call, nil)
+	}
 	count := NormalizedCallExprTypeArgCount(fun, params)
 	if len(args) < count {
 		return nil, false
 	}
 	typeExprs := args[:count]
-	if indexed := typeparams.UnpackIndexExpr(astutil.Unparen(CallExprFun(call))); indexed != nil {
+	if indexed != nil {
 		typeExprs = indexed.Indices
 	}
 	if len(typeExprs) > sig.TypeParams().Len() {
 		return nil, true
 	}
-	typeArgs := make([]gotypes.Type, 0, len(typeExprs))
-	for _, expr := range typeExprs {
-		typ := info.TypeOf(expr)
-		if isType, _ := IsTypeExpr(info, expr); !isType || !IsValidType(typ) {
+	if typeArgs != nil {
+		if len(typeArgs) != len(typeExprs) {
 			return nil, false
 		}
-		typeArgs = append(typeArgs, typ)
+	} else {
+		typeArgs = make([]gotypes.Type, 0, len(typeExprs))
+		for _, expr := range typeExprs {
+			typ := info.TypeOf(expr)
+			if isType, _ := IsTypeExpr(info, expr); !isType || !IsValidType(typ) {
+				return nil, false
+			}
+			typeArgs = append(typeArgs, typ)
+		}
 	}
 	args = args[count:]
 	if edited != nil && SourceExprIndex(args, edited) < 0 &&
@@ -825,6 +875,9 @@ func (i *CallExprSignatureInferer) Infer(info *types.Info, call *ast.CallExpr, f
 	valueOf := func(arg ast.Expr) gotypes.TypeAndValue {
 		if arg == edited {
 			return gotypes.TypeAndValue{Type: replacement}
+		}
+		if partial && edited != nil && arg.Pos() > edited.Pos() {
+			return gotypes.TypeAndValue{}
 		}
 		if arrow, ok := arg.(*ast.ArrowExpr); ok && !slices.ContainsFunc(arrow.Rhs, func(expr ast.Expr) bool {
 			switch astutil.Unparen(expr).(type) {
@@ -843,12 +896,16 @@ func (i *CallExprSignatureInferer) Infer(info *types.Info, call *ast.CallExpr, f
 		return value
 	}
 	for _, recv := range templateReceiverCandidates(receiver) {
-		instance, checked := inferCallExprSignature(info, call, sig, params, typeArgs, count, args, recv, ellipsis, valueOf, i.inferencePackage)
-		if instance != nil || !checked {
+		instance, checked := inferCallExprSignature(info, call, sig, params, typeArgs, count, args, recv, ellipsis, edited, valueOf, i.inferencePackage, partial)
+		if partial {
+			if instance != nil && (!bound || CallValueTypeMatches(info, recv, firstCallValueParamType(instance))) {
+				return instance, checked
+			}
+		} else if instance != nil || !checked {
 			return instance, checked
 		}
 	}
-	return nil, true
+	return nil, !partial
 }
 
 // inferencePackage returns the compiler state used for checked inference.
@@ -865,10 +922,13 @@ func (i *CallExprSignatureInferer) inferencePackage() *gogen.Package {
 }
 
 // inferCallExprSignature uses gogen to bind the remaining type arguments.
-// A non-nil checkedPackage enables operand validation before and after
-// inference. Parameter hints can still infer from an incomplete call.
-func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.Signature, params *gotypes.Tuple, typeArgs []gotypes.Type, typeArgCount int, args []ast.Expr, receiver gotypes.TypeAndValue, ellipsis bool, valueOf func(ast.Expr) gotypes.TypeAndValue, checkedPackage func() *gogen.Package) (*gotypes.Signature, bool) {
-	check := checkedPackage != nil
+// The compiler package applies XGo's inference rules. Partial inference
+// leaves operand validation to the caller.
+func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.Signature, params *gotypes.Tuple, typeArgs []gotypes.Type,
+	typeArgCount int, args []ast.Expr, receiver gotypes.TypeAndValue, ellipsis bool, edited ast.Expr,
+	valueOf func(ast.Expr) gotypes.TypeAndValue, checkedPackage func() *gogen.Package, partial bool,
+) (*gotypes.Signature, bool) {
+	check := checkedPackage != nil && !partial
 	receiverCount := 0
 	if receiver.Type != nil {
 		receiverCount = 1
@@ -876,20 +936,28 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 	operandCount := len(args) + receiverCount
 	var kwarg *ResolvedCallExprKwarg
 	if len(call.Kwargs) != 0 {
-		kwarg = resolveCallExprKwarg(info, call, sig, params, false)
-		if kwarg == nil || kwarg.ParamIndex < typeArgCount {
-			return nil, false
-		}
-		// XGo inserts variadic kwargs before removing written type arguments.
-		if !kwarg.appendKeywords && sig.Variadic() && kwarg.ParamIndex != sig.Params().Len()-2 {
-			return nil, false
+		// A partial bracketed callee has no signature during keyword lowering.
+		if !partial || typeparams.UnpackIndexExpr(astutil.Unparen(CallExprFun(call))) == nil {
+			kwarg = resolveCallExprKwarg(info, call, sig, params, false)
+			if kwarg == nil || kwarg.ParamIndex < typeArgCount {
+				return nil, false
+			}
+			// XGo inserts variadic kwargs before removing written type arguments.
+			if !kwarg.appendKeywords && sig.Variadic() && kwarg.ParamIndex != sig.Params().Len()-2 {
+				return nil, false
+			}
 		}
 		operandCount++
 	}
 	if ellipsis && !sig.Variadic() {
 		return nil, true
 	}
-	if ellipsis && operandCount != sig.Params().Len() {
+	paramCount := sig.Params().Len()
+	if ellipsis && operandCount != paramCount {
+		return nil, false
+	}
+	if check && ((!sig.Variadic() && operandCount != paramCount) ||
+		(sig.Variadic() && operandCount < paramCount-1)) {
 		return nil, false
 	}
 	operands := make([]*gogen.Element, 0, operandCount)
@@ -901,7 +969,7 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 	}
 	for _, arg := range args {
 		value := valueOf(arg)
-		if !IsValidType(value.Type) || value.Type.Underlying() == nil {
+		if !IsValidType(value.Type) || value.Type.Underlying() == nil || partial && value.IsType() {
 			if check {
 				return nil, false
 			}
@@ -911,17 +979,20 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 		operands = append(operands, &gogen.Element{Val: ident, Type: value.Type, CVal: value.Value, Src: arg})
 	}
 	var pkg *gogen.Package
-	if check {
+	if checkedPackage != nil {
 		pkg = checkedPackage()
 	} else {
 		pkg = gogen.NewPackage("", "", &gogen.Config{
 			NewBuiltin: func(*gogen.Package, *gogen.Config) *gotypes.Package { return nil },
 		})
 	}
-	if kwarg != nil {
+	if len(call.Kwargs) != 0 {
 		operand := unknown
-		_, isMap := kwarg.Param.Type().Underlying().(*gotypes.Map)
-		if isMap || kwarg.inferredMapValueType != nil {
+		var isMap bool
+		if kwarg != nil {
+			_, isMap = kwarg.Param.Type().Underlying().(*gotypes.Map)
+		}
+		if kwarg == nil || isMap || kwarg.inferredMapValueType != nil {
 			typ := KeywordMapType(pkg.CB(), call.Kwargs, nil, func(expr ast.Expr) gotypes.Type {
 				if isType, _ := IsTypeExpr(info, expr); isType {
 					return nil
@@ -935,28 +1006,49 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 		if check && operand == unknown {
 			return nil, false
 		}
-		if kwarg.appendKeywords {
+		if kwarg == nil || kwarg.appendKeywords {
 			operands = append(operands, operand)
 		} else {
 			index := kwarg.ParamIndex - typeArgCount + receiverCount
 			operands = slices.Insert(operands, index, operand)
 		}
 	}
-	// A receiver can determine type arguments before a user has supplied
-	// the remaining fixed arguments.
-	if !check && receiverCount != 0 && !ellipsis {
-		fixed := sig.Params().Len()
+	if partial {
+		firstVariadic := -1
+		if sig.Variadic() && !ellipsis {
+			firstVariadic = paramCount - 1
+		}
+		for i, operand := range operands {
+			// Gogen uses the first expanded operand's default type.
+			if i == firstVariadic || operand == unknown {
+				continue
+			}
+			if basic, ok := operand.Type.(*gotypes.Basic); ok && basic.Info()&gotypes.IsUntyped != 0 {
+				// Defer inference from other untyped operands and keep them
+				// distinct from expressions that are still missing.
+				operand.Type, operand.CVal = unknown.Type, nil
+			}
+		}
+	}
+	if !check && (receiverCount != 0 || partial) && !ellipsis {
+		fixed := paramCount
 		if sig.Variadic() {
 			fixed--
+		}
+		if partial && len(call.Kwargs) != 0 && len(operands) < fixed {
+			return nil, false
 		}
 		for len(operands) < fixed {
 			operands = append(operands, unknown)
 		}
 	}
-	if !check && sig.Variadic() && !ellipsis && len(operands) >= sig.Params().Len()-1 {
-		last := sig.Params().Len() - 1
+	if !check && sig.Variadic() && !ellipsis && len(operands) >= paramCount-1 {
+		last := paramCount - 1
 		tail := operands[last:]
 		// Gogen infers the variadic slice from the first expanded operand.
+		if partial && len(tail) > 1 {
+			tail = tail[:1]
+		}
 		if i := slices.IndexFunc(tail, func(arg *gogen.Element) bool { return arg.Type != unknown.Type }); i >= 0 {
 			tail[0] = tail[i]
 		} else {
@@ -964,9 +1056,34 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 			ellipsis = true
 		}
 	}
-	if check && ((!sig.Variadic() && len(operands) != sig.Params().Len()) ||
-		(sig.Variadic() && len(operands) < sig.Params().Len()-1)) {
-		return nil, false
+	if partial && len(typeArgs) == 0 && sig.TypeParams().Len() == 1 {
+		if unresolved := unresolvedFirstTypedOperand(sig, operands, unknown); unresolved != nil {
+			return unresolved, true
+		}
+	}
+	if check {
+		var bound *gotypes.Signature
+		for i, operand := range operands {
+			literal, ok := operand.Src.(*ast.CompositeLit)
+			if !ok || literal.Type == nil || operand.Src == edited {
+				continue
+			}
+			if bound == nil {
+				bound = sig
+				// Written type arguments can expose a pointer parameter before inference.
+				if len(typeArgs) != 0 {
+					bindings := slices.Clone(typeArgs)
+					for j := len(bindings); j < sig.TypeParams().Len(); j++ {
+						bindings = append(bindings, sig.TypeParams().At(j))
+					}
+					instance, _ := gotypes.Instantiate(nil, sig, bindings, false)
+					bound = instance.(*gotypes.Signature)
+				}
+			}
+			param := resolvedCallExprParamIndex(bound, bound.Params(), i)
+			want := resolvedCallExprArgType(bound, bound.Params(), param, ellipsis && i == len(operands)-1)
+			operand.Type = CallCompositeLiteralType(operand.Type, want)
+		}
 	}
 	var flags gogen.InstrFlags
 	if ellipsis {
@@ -989,6 +1106,35 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 		}
 	}
 	return instantiated, check
+}
+
+// unresolvedFirstTypedOperand identifies a missing operand that can precede
+// the operand Gogen would use to infer a single type argument. Substituting
+// any identifies which parameters depend on that type argument.
+func unresolvedFirstTypedOperand(sig *gotypes.Signature, operands []*gogen.Element, unknown *gogen.Element) *gotypes.Signature {
+	params := sig.Params()
+	operands = operands[:min(len(operands), params.Len())]
+	firstUnknown := slices.Index(operands, unknown)
+	if firstUnknown < 0 || firstUnknown == len(operands)-1 {
+		return nil
+	}
+	typ, _ := gotypes.Instantiate(nil, sig, []gotypes.Type{anyType()}, false)
+	shape := typ.(*gotypes.Signature)
+	missing := false
+	for i, operand := range operands {
+		if gotypes.Identical(params.At(i).Type(), shape.Params().At(i).Type()) {
+			continue
+		}
+		if operand == unknown {
+			missing = true
+		} else if operand.Type != unknown.Type {
+			if missing {
+				return shape
+			}
+			break
+		}
+	}
+	return nil
 }
 
 // inferredCallOperandMatches checks a lowered operand or a simple arrow

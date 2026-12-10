@@ -5,6 +5,7 @@ import (
 	"go/constant"
 	gotoken "go/token"
 	gotypes "go/types"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -14,6 +15,7 @@ import (
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgo/x/typesutil/typeparams"
 	"github.com/goplus/xgolsw/internal/analysis/ast/astutil"
+	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
 
@@ -177,6 +179,49 @@ func (ctx *completionContext) writtenValue(resolver *autoPropertyResolver, expr 
 	return value
 }
 
+// writtenCallInfo fills in operand types skipped after an unresolved callee.
+// Only the call's own expression types are needed for signature matching.
+func (ctx *completionContext) writtenCallInfo(resolver *autoPropertyResolver) *types.Info {
+	info, call := ctx.typeInfo, ctx.calleeCall
+	var recovered map[ast.Expr]gotypes.TypeAndValue
+	record := func(expr ast.Expr) {
+		if xgoutil.IsValidType(info.TypeOf(expr)) {
+			return
+		}
+		if value := ctx.writtenValue(resolver, expr); xgoutil.IsValidType(value.Type) {
+			if recovered == nil {
+				recovered = make(map[ast.Expr]gotypes.TypeAndValue)
+			}
+			recovered[expr] = value
+		}
+	}
+	for _, arg := range call.Args {
+		record(arg)
+		if tuple, ok := arg.(*ast.TupleLit); ok {
+			for _, element := range tuple.Elts {
+				record(element)
+			}
+		}
+	}
+	for _, arg := range call.Kwargs {
+		record(arg.Value)
+	}
+	if recovered == nil {
+		return info
+	}
+	ast.Inspect(call, func(node ast.Node) bool {
+		if expr, ok := node.(ast.Expr); ok {
+			if value, recorded := info.Types[expr]; recorded && xgoutil.IsValidType(value.Type) {
+				recovered[expr] = value
+			}
+		}
+		return true
+	})
+	view := *info
+	view.Types = recovered
+	return &view
+}
+
 // writtenOperandValue resolves XGo selectors, implicit calls, and operators
 // that the Go evaluator cannot recover from an unchecked operand.
 func (ctx *completionContext) writtenOperandValue(resolver *autoPropertyResolver, expr ast.Expr) gotypes.TypeAndValue {
@@ -251,30 +296,563 @@ func (ctx *completionContext) writtenOperandValue(resolver *autoPropertyResolver
 	return gotypes.TypeAndValue{}
 }
 
-// binaryCallResultType returns a function that maps the edited operand's
-// proposed type to the binary expression's result type. It returns nil if
-// the expression or its other operand cannot be checked. An invalid operation
-// maps to an invalid type.
-func (ctx *completionContext) binaryCallResultType(expr *ast.BinaryExpr, operand ast.Expr) func(gotypes.Type) gotypes.Type {
+// callResultOperations collects the operations that consume the edited call's
+// results. The remaining path starts at the value produced by those operations.
+func (ctx *completionContext) callResultOperations(path []ast.Node) ([]ast.Node, []func(gotypes.Type) gotypes.Type) {
+	resolver := autoPropertyResolver{proj: ctx.proj}
+	var operations []func(gotypes.Type) gotypes.Type
+	for i, node := range path[1:] {
+		operand := path[i]
+		var operation func(gotypes.Type) gotypes.Type
+		switch expr := node.(type) {
+		case *ast.ParenExpr:
+			continue
+		case *ast.BinaryExpr:
+			operation = ctx.binaryCallResultType(&resolver, expr, operand)
+		case *ast.UnaryExpr:
+			switch expr.Op {
+			case token.ADD, token.SUB, token.NOT, token.XOR:
+				if ctx.typeInfo.Builtins != nil {
+					operation = func(typ gotypes.Type) gotypes.Type {
+						if _, unresolved := typ.(*unresolvedCallResult); unresolved {
+							return unresolvedOperationResult
+						}
+						value := gotypes.TypeAndValue{Type: typ}
+						if !isWrittenValueOperand(value) {
+							return nil
+						}
+						return resolver.operatorValue(expr.Op, value).Type
+					}
+				}
+			}
+		case *ast.ErrWrapExpr:
+			if expr.X == operand {
+				operation = func(typ gotypes.Type) gotypes.Type {
+					return ctx.wrappedCallResultType(expr, typ)
+				}
+			}
+		}
+		if operation == nil {
+			return path[i:], operations
+		}
+		operations = append(operations, operation)
+	}
+	return path[len(path)-1:], operations
+}
+
+// applyCallResultOperations computes the value or result tuple delivered to
+// the enclosing context. An invalid operation rejects the candidate.
+func applyCallResultOperations(results *gotypes.Tuple, operations []func(gotypes.Type) gotypes.Type) gotypes.Type {
+	if results.Len() == 0 {
+		return nil
+	}
+	var typ gotypes.Type = results
+	if results.Len() == 1 {
+		typ = results.At(0).Type()
+	}
+	for _, operation := range operations {
+		typ = operation(typ)
+		if !xgoutil.IsValidType(typ) {
+			return nil
+		}
+	}
+	return typ
+}
+
+// binaryCallResultType prepares a binary operation using the written sibling
+// operand. The edited operand is supplied with each candidate.
+func (ctx *completionContext) binaryCallResultType(resolver *autoPropertyResolver, expr *ast.BinaryExpr, operand ast.Node) func(gotypes.Type) gotypes.Type {
 	other := expr.X
 	left := operand == expr.X
 	if left {
 		other = expr.Y
-	} else if operand != expr.Y {
-		return nil
 	}
-	resolver := autoPropertyResolver{proj: ctx.proj}
-	written := ctx.writtenValue(&resolver, other)
+	written := ctx.writtenValue(resolver, other)
 	if !isWrittenValueOperand(written) || ctx.typeInfo.Builtins == nil {
 		return nil
 	}
 	return func(typ gotypes.Type) gotypes.Type {
+		if _, unresolved := typ.(*unresolvedCallResult); unresolved {
+			return unresolvedOperationResult
+		}
 		value := gotypes.TypeAndValue{Type: typ}
+		if !isWrittenValueOperand(value) {
+			return nil
+		}
 		if left {
 			return resolver.operatorValue(expr.Op, value, written).Type
 		}
 		return resolver.operatorValue(expr.Op, written, value).Type
 	}
+}
+
+// wrappedCallResultType removes the trailing error and checks any written
+// default against the remaining value.
+func (ctx *completionContext) wrappedCallResultType(expr *ast.ErrWrapExpr, typ gotypes.Type) gotypes.Type {
+	results := callResultTuple(typ)
+	count := results.Len()
+	if count == 0 {
+		return nil
+	}
+	errorType := gotypes.Universe.Lookup("error").Type()
+	last := results.At(count - 1).Type()
+	if !callResultValueMatches(ctx.typeInfo, last, errorType, nil) {
+		return nil
+	}
+	if expr.Default != nil {
+		if count != 2 {
+			return nil
+		}
+		want := results.At(0).Type()
+		if _, unresolved := want.(*unresolvedCallResult); !unresolved && !callValueArgMatchesType(ctx.typeInfo, expr.Default, want, nil) {
+			return nil
+		}
+	}
+	switch count {
+	case 1:
+		return gotypes.NewTuple()
+	case 2:
+		return results.At(0).Type()
+	}
+	values := slices.Collect(results.Variables())
+	return gotypes.NewTuple(values[:len(values)-1]...)
+}
+
+// callResultMatchesType checks assignability of a value or each component of
+// a result tuple against the destination type.
+func callResultMatchesType(info *types.Info, result, want gotypes.Type) bool {
+	results, multiple := result.(*gotypes.Tuple)
+	targets, expectsMultiple := want.(*gotypes.Tuple)
+	if multiple != expectsMultiple {
+		return false
+	}
+	if !multiple {
+		return callResultValueMatches(info, result, want, nil)
+	}
+	if results.Len() != targets.Len() {
+		return false
+	}
+	return callResultTupleMatches(info, results, func(i int) gotypes.Type {
+		return targets.At(i).Type()
+	})
+}
+
+// callResultTupleMatches checks the result types together so a repeated
+// type parameter must match consistently across the tuple.
+func callResultTupleMatches(info *types.Info, results *gotypes.Tuple, wantType func(int) gotypes.Type) bool {
+	bindings := make(map[*gotypes.TypeParam]gotypes.Type)
+	for i := range results.Len() {
+		result, want := results.At(i).Type(), wantType(i)
+		if !callResultValueMatches(info, result, want, bindings) {
+			return false
+		}
+	}
+	if len(bindings) != 0 {
+		// A nested result may have fixed a type parameter whose earlier
+		// result only required assignability to its destination.
+		for i := range results.Len() {
+			if pending, ok := results.At(i).Type().(*unresolvedCallResult); ok {
+				param, _ := gotypes.Unalias(pending.Type).(*gotypes.TypeParam)
+				if bound := bindings[param]; bound != nil &&
+					!xgoutil.CallValueTypeMatches(info, gotypes.TypeAndValue{Type: bound}, wantType(i)) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+// unresolvedCallResult carries the declared type of a result that still
+// depends on an uninferred type argument.
+type unresolvedCallResult struct{ gotypes.Type }
+
+// unresolvedOperationResult marks an operation whose result type is unknown.
+var unresolvedOperationResult = &unresolvedCallResult{gotypes.Universe.Lookup("any").Type()}
+
+// completionCallResults keeps the arity and concrete results of a generic signature
+// after substituting any known type arguments. Remaining results can depend
+// on type arguments that the call has yet to infer.
+func completionCallResults(sig *gotypes.Signature, results *gotypes.Tuple, known []gotypes.Type) *gotypes.Tuple {
+	if results.Len() == 0 {
+		return results
+	}
+	args := make([]gotypes.Type, sig.TypeParams().Len())
+	copy(args, known)
+	for i, typ := range args {
+		if typ == nil {
+			args[i] = gotypes.Universe.Lookup("any").Type()
+		}
+	}
+	instance, _ := gotypes.Instantiate(nil, sig, args, false)
+	return markUnresolvedCallResults(results, instance.(*gotypes.Signature).Results())
+}
+
+// markUnresolvedCallResults marks results changed by substituting any for the
+// remaining type arguments.
+func markUnresolvedCallResults(results, substituted *gotypes.Tuple) *gotypes.Tuple {
+	var marked []*gotypes.Var
+	for i := range results.Len() {
+		result := results.At(i)
+		if !gotypes.Identical(result.Type(), substituted.At(i).Type()) {
+			if marked == nil {
+				marked = slices.Collect(results.Variables())
+			}
+			marked[i] = gotypes.NewVar(result.Pos(), result.Pkg(), result.Name(), &unresolvedCallResult{result.Type()})
+		}
+	}
+	if marked != nil {
+		return gotypes.NewTuple(marked...)
+	}
+	return results
+}
+
+// incompleteCallResults uses the available type arguments and operands when
+// the compiler could not resolve a generic call.
+func (ctx *completionContext) incompleteCallResults(writtenInfo func() *types.Info, resolver *autoPropertyResolver, inferer *xgoutil.CallExprSignatureInferer,
+	candidate callOverload, written []gotypes.Type, checkArgs, indexed bool,
+) (*gotypes.Tuple, bool) {
+	call, sig := ctx.calleeCall, candidate.signature
+	if len(written) != 0 && !completionTypeArgumentsMatch(sig.TypeParams(), written) {
+		return nil, false
+	}
+	if checkArgs && indexed {
+		snapshotInfo := ctx.typeInfo
+		args, _ := xgoutil.CallExprArgsForSignature(snapshotInfo, call, sig, sig.Params())
+		count := callArgumentSlots(call, args)
+		// A written literal can get its type from the candidate. Check for
+		// unresolved names before using the indexed signature as written.
+		unfinished := func(arg ast.Expr) bool {
+			switch astutil.Unparen(arg).(type) {
+			case *ast.Ident, *ast.SelectorExpr:
+				return !xgoutil.IsValidType(ctx.writtenValue(resolver, arg).Type)
+			}
+			return false
+		}
+		if count >= xgoutil.RequiredParamCount(snapshotInfo, sig, sig.Params(), 0) &&
+			!slices.ContainsFunc(args, unfinished) &&
+			!slices.ContainsFunc(call.Kwargs, func(arg *ast.KwargExpr) bool { return unfinished(arg.Value) }) {
+			return sig.Results(), true
+		}
+	}
+	if !checkArgs {
+		bound := partiallyBindCompletionSignature(sig, written)
+		return completionCallResults(sig, bound.Results(), written), true
+	}
+	info := writtenInfo()
+	if inferred, mayChange := inferer.InferPartial(info, call, candidate.function(), sig, candidate.params, nil, written); inferred != nil {
+		bound := candidate.withInstance(inferred)
+		if mayChange {
+			// The first typed operand is still being written. Check the
+			// parameters that are independent of that operand's type.
+			_, _, ok := candidate.matchSourceArgs(info, call, nil, false, func(info *types.Info, arg xgoutil.ResolvedCallExprArg) bool {
+				return !gotypes.Identical(arg.Param.Type(), bound.params.At(arg.ParamIndex).Type()) || callArgumentMatches(info, arg)
+			})
+			return markUnresolvedCallResults(sig.Results(), inferred.Results()), ok
+		}
+		_, _, ok := bound.matchSourceArgs(info, call, nil, false, callArgumentMatches)
+		return inferred.Results(), ok
+	}
+	bound, known, ok := bindIncompleteCallOperands(info, call, candidate, written)
+	if !ok {
+		return nil, false
+	}
+	return completionCallResults(sig, bound.Results(), known), true
+}
+
+// bindIncompleteCallOperands checks the written operands and binds the type
+// parameters that their known types determine.
+func bindIncompleteCallOperands(info *types.Info, call *ast.CallExpr, candidate callOverload, written []gotypes.Type) (*gotypes.Signature, []gotypes.Type, bool) {
+	sig := candidate.signature
+	bound := partiallyBindCompletionSignature(sig, written)
+	var known []gotypes.Type
+	matchValue := func(info *types.Info, param xgoutil.ResolvedCallExprArg) bool {
+		arg, want := param.Arg, param.ExpectedType
+		matches := callArgumentMatches(info, param)
+		actual := info.TypeOf(arg)
+		_, parameter := gotypes.Unalias(want).(*gotypes.TypeParam)
+		if matches && (!parameter || !hasIndependentCallOperandType(info, arg) || isUntypedType(actual)) {
+			return true
+		}
+		if isType, _ := xgoutil.IsTypeExpr(info, arg); isType || !xgoutil.IsValidType(actual) || want == nil {
+			return matches
+		}
+		bindings := make(map[*gotypes.TypeParam]gotypes.Type)
+		if !unresolvedTypeShapeMatches(want, actual, bindings, false) {
+			return false
+		}
+		matched := false
+		for param, typ := range bindings {
+			index := param.Index()
+			if index < len(written) || index >= sig.TypeParams().Len() || sig.TypeParams().At(index) != param {
+				continue
+			}
+			if known == nil {
+				known = make([]gotypes.Type, sig.TypeParams().Len())
+				copy(known, written)
+			}
+			if previous := known[index]; previous != nil && !gotypes.Identical(previous, typ) {
+				return false
+			}
+			known[index] = typ
+			matched = true
+		}
+		return matches || matched
+	}
+	if _, _, ok := candidate.withInstance(bound).matchSourceArgs(info, call, nil, false, matchValue); !ok {
+		return nil, nil, false
+	}
+	if known == nil {
+		return bound, written, true
+	}
+	if slices.Contains(known, nil) {
+		if !completionTypeArgumentsMatch(sig.TypeParams(), known) {
+			return nil, nil, false
+		}
+		bound = partiallyBindCompletionSignature(sig, known)
+	} else {
+		instance, err := gotypes.Instantiate(nil, sig, known, true)
+		if err != nil {
+			return nil, nil, false
+		}
+		bound = instance.(*gotypes.Signature)
+	}
+	_, _, ok := candidate.withInstance(bound).matchSourceArgs(info, call, nil, false, callArgumentMatches)
+	return bound, known, ok
+}
+
+// completionTypeArgumentsMatch checks the type arguments that are already
+// known together, including constraints that refer to another argument.
+func completionTypeArgumentsMatch(params *gotypes.TypeParamList, known []gotypes.Type) bool {
+	bindings := make(map[*gotypes.TypeParam]gotypes.Type, len(known))
+	for i, typ := range known {
+		if typ != nil {
+			bindings[params.At(i)] = typ
+		}
+	}
+	for param, typ := range bindings {
+		if !possibleCompletionTypeArgument(param, typ, bindings) {
+			return false
+		}
+	}
+	return true
+}
+
+// partiallyBindCompletionSignature substitutes known type arguments in a generic
+// signature and leaves the remaining parameters in the parameter and result types.
+func partiallyBindCompletionSignature(sig *gotypes.Signature, known []gotypes.Type) *gotypes.Signature {
+	if len(known) == 0 {
+		return sig
+	}
+	bindings := make([]gotypes.Type, sig.TypeParams().Len())
+	copy(bindings, known)
+	for i, typ := range bindings {
+		if typ == nil {
+			bindings[i] = sig.TypeParams().At(i)
+		}
+	}
+	instance, _ := gotypes.Instantiate(nil, sig, bindings, false)
+	return instance.(*gotypes.Signature)
+}
+
+// callResultValueMatches checks a result against its destination. Bindings
+// collect shape constraints shared by results with uninferred types.
+func callResultValueMatches(info *types.Info, result, want gotypes.Type, bindings map[*gotypes.TypeParam]gotypes.Type) bool {
+	pending, ok := result.(*unresolvedCallResult)
+	if !ok {
+		return xgoutil.CallValueTypeMatches(info, gotypes.TypeAndValue{Type: result}, want)
+	}
+	if !xgoutil.IsValidType(want) || want.Underlying() == nil {
+		return false
+	}
+	wantType := want.Underlying()
+	if pending == unresolvedOperationResult || xgoutil.TypeInitializer(want) != nil {
+		return true
+	}
+	if iface, ok := wantType.(*gotypes.Interface); ok {
+		if iface.IsMethodSet() {
+			switch typ := gotypes.Unalias(pending.Type).(type) {
+			case *gotypes.Array, *gotypes.Chan, *gotypes.Map, *gotypes.Signature, *gotypes.Slice:
+				// An unnamed collection or function cannot acquire methods
+				// when its type arguments are inferred.
+				return gotypes.Implements(typ, iface)
+			}
+		}
+		return true
+	}
+	if _, param := gotypes.Unalias(pending.Type).(*gotypes.TypeParam); param {
+		if _, basic := wantType.(*gotypes.Basic); !basic {
+			// An assignment to a whole value can also accept its unnamed type.
+			return true
+		}
+	}
+	if bindings == nil {
+		bindings = make(map[*gotypes.TypeParam]gotypes.Type)
+	}
+	return unresolvedTypeShapeMatches(pending.Type, want, bindings, false)
+}
+
+// unresolvedTypeShapeMatches compares a type with uninferred type arguments
+// against a known type. Component types must match exactly.
+func unresolvedTypeShapeMatches(pattern, want gotypes.Type, bindings map[*gotypes.TypeParam]gotypes.Type, exact bool) bool {
+	if gotypes.Identical(pattern, want) {
+		return true
+	}
+	pattern, want = gotypes.Unalias(pattern), gotypes.Unalias(want)
+	if _, unresolved := want.(*gotypes.TypeParam); unresolved {
+		return true
+	}
+	if param, ok := pattern.(*gotypes.TypeParam); ok {
+		if bound, ok := bindings[param]; ok {
+			return gotypes.Identical(bound, want)
+		}
+		bindings[param] = want
+		return possibleCompletionTypeArgument(param, want, bindings)
+	}
+	from, patternNamed := pattern.(*gotypes.Named)
+	to, wantNamed := want.(*gotypes.Named)
+	if patternNamed && wantNamed {
+		if from.Origin() != to.Origin() || from.TypeArgs().Len() != to.TypeArgs().Len() {
+			return false
+		}
+		for i := range from.TypeArgs().Len() {
+			if !unresolvedTypeShapeMatches(from.TypeArgs().At(i), to.TypeArgs().At(i), bindings, true) {
+				return false
+			}
+		}
+		return true
+	}
+	if exact && patternNamed != wantNamed {
+		return false
+	}
+	switch pattern := pattern.Underlying().(type) {
+	case *gotypes.Array:
+		target, ok := want.Underlying().(*gotypes.Array)
+		return ok && pattern.Len() == target.Len() && unresolvedTypeShapeMatches(pattern.Elem(), target.Elem(), bindings, true)
+	case *gotypes.Slice:
+		target, ok := want.Underlying().(*gotypes.Slice)
+		return ok && unresolvedTypeShapeMatches(pattern.Elem(), target.Elem(), bindings, true)
+	case *gotypes.Map:
+		target, ok := want.Underlying().(*gotypes.Map)
+		return ok && unresolvedTypeShapeMatches(pattern.Key(), target.Key(), bindings, true) &&
+			unresolvedTypeShapeMatches(pattern.Elem(), target.Elem(), bindings, true)
+	case *gotypes.Chan:
+		target, ok := want.Underlying().(*gotypes.Chan)
+		return ok && (pattern.Dir() == target.Dir() || !exact && pattern.Dir() == gotypes.SendRecv) &&
+			unresolvedTypeShapeMatches(pattern.Elem(), target.Elem(), bindings, true)
+	case *gotypes.Pointer:
+		target, ok := want.Underlying().(*gotypes.Pointer)
+		if !ok {
+			return false
+		}
+		if !exact {
+			if _, named := gotypes.Unalias(target.Elem()).(*gotypes.Named); named {
+				if structure, ok := pattern.Elem().Underlying().(*gotypes.Struct); ok {
+					for field := range structure.Fields() {
+						if field.Embedded() {
+							// XGo can select an embedded field after inference.
+							return true
+						}
+					}
+				}
+			}
+		}
+		return unresolvedTypeShapeMatches(pattern.Elem(), target.Elem(), bindings, true)
+	case *gotypes.Signature:
+		target, ok := want.Underlying().(*gotypes.Signature)
+		return ok && pattern.Variadic() == target.Variadic() &&
+			unresolvedTypeShapeMatches(pattern.Params(), target.Params(), bindings, true) &&
+			unresolvedTypeShapeMatches(pattern.Results(), target.Results(), bindings, true)
+	case *gotypes.Tuple:
+		target, ok := want.Underlying().(*gotypes.Tuple)
+		if !ok || pattern.Len() != target.Len() {
+			return false
+		}
+		for i := range pattern.Len() {
+			if !unresolvedTypeShapeMatches(pattern.At(i).Type(), target.At(i).Type(), bindings, true) {
+				return false
+			}
+		}
+		return true
+	case *gotypes.Struct:
+		target, ok := want.Underlying().(*gotypes.Struct)
+		if !ok || pattern.NumFields() != target.NumFields() {
+			return false
+		}
+		for i := range pattern.NumFields() {
+			field, other := pattern.Field(i), target.Field(i)
+			if field.Id() != other.Id() || field.Embedded() != other.Embedded() || pattern.Tag(i) != target.Tag(i) ||
+				!unresolvedTypeShapeMatches(field.Type(), other.Type(), bindings, true) {
+				return false
+			}
+		}
+		return true
+	case *gotypes.Interface:
+		if exact {
+			target, ok := want.Underlying().(*gotypes.Interface)
+			if !ok || pattern.NumMethods() != target.NumMethods() {
+				return false
+			}
+		}
+		for method := range pattern.Methods() {
+			obj, _, _ := gotypes.LookupFieldOrMethod(want, false, method.Pkg(), method.Name())
+			target, ok := obj.(*gotypes.Func)
+			if !ok || !unresolvedTypeShapeMatches(method.Type(), target.Type(), bindings, true) {
+				return false
+			}
+		}
+		return true
+	}
+	return false
+}
+
+// possibleCompletionTypeArgument checks the constraint while allowing its
+// terms and method signatures to depend on other uninferred type arguments.
+func possibleCompletionTypeArgument(param *gotypes.TypeParam, typ gotypes.Type, bindings map[*gotypes.TypeParam]gotypes.Type) bool {
+	constraint := param.Constraint().Underlying().(*gotypes.Interface)
+	return gotypes.Satisfies(typ, constraint) || unresolvedConstraintMatches(constraint, typ, bindings)
+}
+
+// unresolvedConstraintMatches checks whether a type could satisfy an
+// interface after substitution into its embedded terms and methods.
+func unresolvedConstraintMatches(constraint *gotypes.Interface, typ gotypes.Type, bindings map[*gotypes.TypeParam]gotypes.Type) bool {
+	if constraint.IsComparable() {
+		comparable := gotypes.Universe.Lookup("comparable").Type().Underlying().(*gotypes.Interface)
+		if !gotypes.Satisfies(typ, comparable) {
+			return false
+		}
+	}
+	if !unresolvedTypeShapeMatches(constraint, typ, maps.Clone(bindings), false) {
+		return false
+	}
+	for embedded := range constraint.EmbeddedTypes() {
+		switch embeddedType := embedded.Underlying().(type) {
+		case *gotypes.Interface:
+			if !unresolvedConstraintMatches(embeddedType, typ, bindings) {
+				return false
+			}
+		case *gotypes.Union:
+			matches := false
+			for term := range embeddedType.Terms() {
+				pattern, want := term.Type(), typ
+				if term.Tilde() {
+					pattern, want = pattern.Underlying(), want.Underlying()
+				}
+				if unresolvedTypeShapeMatches(pattern, want, maps.Clone(bindings), true) {
+					matches = true
+					break
+				}
+			}
+			if !matches {
+				return false
+			}
+		default:
+			if !unresolvedTypeShapeMatches(embedded, typ, maps.Clone(bindings), true) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // writtenConversionValue recovers a conversion with written arguments. XGo decides
