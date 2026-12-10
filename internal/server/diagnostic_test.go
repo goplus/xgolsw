@@ -838,7 +838,7 @@ func TestServerDiagnosticsAt(t *testing.T) {
 	})
 
 	t.Run("UnavailableAST", func(t *testing.T) {
-		s := New(xgo.NewProject(nil, nil, 0), newMockReplier(), fileMapGetter(nil), &MockScheduler{}, nil, nil, nil)
+		s := New(xgo.NewProject(nil, nil, 0), newMockReplier(), fileMapGetter(nil), &MockScheduler{}, nil, nil)
 		documentReport, err := s.textDocumentDiagnostic(&DocumentDiagnosticParams{TextDocument: TextDocumentIdentifier{URI: "file:///main.xgo"}})
 		require.ErrorIs(t, err, xgo.ErrUnknownCacheKind)
 		assert.Nil(t, documentReport)

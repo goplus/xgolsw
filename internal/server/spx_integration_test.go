@@ -30,7 +30,7 @@ class -embed *.spx SpriteImpl
 		PkgData: data,
 	})
 	require.NoError(t, err)
-	return New(proj, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc, nil)
+	return New(proj, nil, fileMapGetter(files), &MockScheduler{}, data, nil)
 }
 
 func TestSpxIntegrationSymbols(t *testing.T) {

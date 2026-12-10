@@ -26,11 +26,9 @@ func TestNew(t *testing.T) {
 		typeInfo, err := proj.TypeInfo()
 		require.NoError(t, err)
 
-		s := New(proj, nil, fileMapGetter(files), &MockScheduler{},
-			func() ([]string, error) { return nil, nil },
-			func(string) (*pkgdoc.PkgDoc, error) { return nil, fs.ErrNotExist },
-			nil,
-		)
+		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil)
+		s.listPkgs = func() ([]string, error) { return nil, nil }
+		s.lookupPkgDoc = func(string) (*pkgdoc.PkgDoc, error) { return nil, fs.ErrNotExist }
 		assert.Same(t, proj, s.getProj())
 		assert.Equal(t, "example.com/project", proj.PkgPath)
 		assert.Same(t, mod, proj.Module())
@@ -55,7 +53,7 @@ func TestNew(t *testing.T) {
 		files := map[string][]byte{"main.xgo": []byte(`import _ "unsafe"`)}
 		proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
 		proj.PkgPath = "main"
-		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil, paths)
+		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, paths)
 		t.Cleanup(s.Close)
 		paths[0] = "unsafe"
 
@@ -93,18 +91,18 @@ var _ framework.Item
 			doc := testframework.NewPkgDoc(t)
 			wantDoc := "Documentation for the " + name + " server."
 			doc.Types["App"].Methods["OnStart"] = wantDoc
-			listPkgs := func() ([]string, error) { return []string{pkgPath}, nil }
-			lookupPkgDoc := func(path string) (*pkgdoc.PkgDoc, error) {
-				switch path {
-				case testframework.PkgPath:
+			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil)
+			s.listPkgs = func() ([]string, error) { return []string{pkgPath}, nil }
+			s.lookupPkgDoc = func(path string) (*pkgdoc.PkgDoc, error) {
+				if path == testframework.PkgPath {
 					return doc, nil
-				case pkgPath:
-					return &pkgdoc.PkgDoc{Doc: wantDoc}, nil
-				default:
-					return nil, fs.ErrNotExist
 				}
+				return nil, fs.ErrNotExist
 			}
-			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc, nil)
+			s.lookupImportDoc = func(path string) (name, detail string) {
+				assert.Equal(t, pkgPath, path)
+				return "", wantDoc
+			}
 			check := func() {
 				t.Helper()
 

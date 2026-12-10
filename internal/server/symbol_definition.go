@@ -5,6 +5,7 @@ import (
 	"fmt"
 	gotypes "go/types"
 	"html/template"
+	"path"
 	"slices"
 	"strings"
 
@@ -100,8 +101,14 @@ type completionDefinitionData struct {
 	XGoCompletionItemData
 }
 
-// completionItem constructs a [CompletionItem] from a rendered definition.
-func (def symbolDefinition) completionItem(documentationKind MarkupKind, deferDocumentation bool) CompletionItem {
+// setImportDocumentation formats the selected package's name for an import candidate.
+func (def *symbolDefinition) setImportDocumentation(name, detail string) {
+	def.Overview = "package " + cmp.Or(name, path.Base(*def.ID.Package))
+	def.Detail = detail
+}
+
+// completionItem constructs a [CompletionItem] with inline or deferred documentation.
+func (def symbolDefinition) completionItem(documentationKind MarkupKind, deferDocumentation bool, lookupImportDoc importDocLookup) CompletionItem {
 	item := CompletionItem{
 		Label:      def.CompletionItemLabel,
 		Kind:       def.CompletionItemKind,
@@ -109,16 +116,20 @@ func (def symbolDefinition) completionItem(documentationKind MarkupKind, deferDo
 	}
 	var data *completionDefinitionData
 	if deferDocumentation &&
-		(documentationKind != PlainText || len(def.Overview)+len(def.Detail) > shortCompletionDocumentationBytes) {
+		(lookupImportDoc != nil || documentationKind != PlainText || len(def.Overview)+len(def.Detail) > shortCompletionDocumentationBytes) {
 		deferred := &deferredCompletionItemData{
-			overview: def.Overview,
-			detail:   def.Detail,
+			overview:        def.Overview,
+			detail:          def.Detail,
+			lookupImportDoc: lookupImportDoc,
 		}
 		data = &deferred.completionDefinitionData
 		item.Data = deferred
 	} else {
 		data = new(completionDefinitionData)
 		item.Data = &data.XGoCompletionItemData
+		if lookupImportDoc != nil {
+			def.setImportDocumentation(lookupImportDoc(*def.ID.Package))
+		}
 		item.Documentation = completionDocumentation(def.markupContent(documentationKind))
 	}
 	data.definition = def.ID

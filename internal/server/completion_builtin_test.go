@@ -22,7 +22,7 @@ func newBuiltinMethodTestServer(t *testing.T, files map[string][]byte) *Server {
 
 	proj, data, err := config.NewProject(newFileMap(files), config.Options{})
 	require.NoError(t, err)
-	s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, data.ListPkgs, data.GetPkgDoc, nil)
+	s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, data, nil)
 	t.Cleanup(s.Close)
 	return s
 }

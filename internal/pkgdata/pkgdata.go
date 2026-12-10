@@ -54,14 +54,16 @@ func readBuiltinMethodSource(archive []byte) (string, error) {
 	return string(source), nil
 }
 
-// Data holds immutable package archives and their documentation cache.
+// Data holds immutable package archives and their documentation caches.
 // The server reads compiler probes through [BuiltinMethodSource].
 // Returned documentation must not be modified by callers.
 type Data struct {
-	base        *zip.Reader
-	custom      *zip.Reader
-	pkgs        []string
-	pkgDocCache sync.Map
+	base           *zip.Reader
+	custom         *zip.Reader
+	pkgs           []string
+	embeddedBase   bool
+	pkgDocCache    sync.Map
+	importDocCache sync.Map
 }
 
 // New creates package data from a complete archive without embedded fallback.
@@ -73,7 +75,12 @@ func New(archive []byte) (*Data, error) {
 // NewWithEmbedded creates package data with a private copy of custom and the
 // embedded archive as fallback. Empty custom data selects only embedded data.
 func NewWithEmbedded(custom []byte) (*Data, error) {
-	return newData(pkgDataZip, bytes.Clone(custom))
+	data, err := newData(pkgDataZip, bytes.Clone(custom))
+	if err != nil {
+		return nil, err
+	}
+	data.embeddedBase = true
+	return data, nil
 }
 
 // newData parses owned archives and collects their packages once.
@@ -134,13 +141,20 @@ func (d *Data) OpenExport(pkgPath string) (io.ReadCloser, error) {
 
 // openExport opens a package export file from the parsed archive.
 func openExport(zr *zip.Reader, pkgPath string) (io.ReadCloser, error) {
-	pkgExportFile := pkgPath + pkgExportSuffix
-	for _, f := range zr.File {
-		if f.Name == pkgExportFile {
-			return f.Open()
-		}
+	if file := archiveFile(zr, pkgPath+pkgExportSuffix); file != nil {
+		return file.Open()
 	}
 	return nil, fmt.Errorf("failed to find export file for package %q: %w", pkgPath, fs.ErrNotExist)
+}
+
+// archiveFile finds an entry by its exact name in the parsed archive.
+func archiveFile(zr *zip.Reader, name string) *zip.File {
+	for _, file := range zr.File {
+		if file.Name == name {
+			return file
+		}
+	}
+	return nil
 }
 
 // GetPkgDoc gets the documentation for a package.
@@ -168,22 +182,19 @@ func (d *Data) GetPkgDoc(pkgPath string) (pkgDoc *pkgdoc.PkgDoc, err error) {
 
 // getPkgDoc gets the documentation for a package from the parsed archive.
 func getPkgDoc(zr *zip.Reader, pkgPath string) (*pkgdoc.PkgDoc, error) {
-	pkgDocFile := pkgPath + pkgDocSuffix
-	for _, f := range zr.File {
-		if f.Name != pkgDocFile {
-			continue
-		}
-		rc, err := f.Open()
-		if err != nil {
-			return nil, fmt.Errorf("failed to open doc file for package %q: %w", pkgPath, err)
-		}
-		defer rc.Close()
-
-		var pkgDoc pkgdoc.PkgDoc
-		if err := json.NewDecoder(rc).Decode(&pkgDoc); err != nil {
-			return nil, fmt.Errorf("failed to decode doc for package %q: %w", pkgPath, err)
-		}
-		return &pkgDoc, nil
+	file := archiveFile(zr, pkgPath+pkgDocSuffix)
+	if file == nil {
+		return nil, fmt.Errorf("failed to find doc file for package %q: %w", pkgPath, fs.ErrNotExist)
 	}
-	return nil, fmt.Errorf("failed to find doc file for package %q: %w", pkgPath, fs.ErrNotExist)
+	rc, err := file.Open()
+	if err != nil {
+		return nil, fmt.Errorf("failed to open doc file for package %q: %w", pkgPath, err)
+	}
+	defer rc.Close()
+
+	var pkgDoc pkgdoc.PkgDoc
+	if err := json.NewDecoder(rc).Decode(&pkgDoc); err != nil {
+		return nil, fmt.Errorf("failed to decode doc for package %q: %w", pkgPath, err)
+	}
+	return &pkgDoc, nil
 }

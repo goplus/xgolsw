@@ -5,7 +5,6 @@ import (
 	"fmt"
 	gotypes "go/types"
 	"iter"
-	"path"
 	"slices"
 	"strings"
 	"sync"
@@ -85,6 +84,7 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 		},
 		itemSet:                newCompletionItemSet(documentationKind),
 		listPkgs:               s.listPkgs,
+		lookupImportDoc:        s.lookupImportDoc,
 		supportedDirectImports: s.supportedDirectImports,
 		builtinMethods:         s.builtinMethods,
 		typeInfo:               typeInfo,
@@ -149,6 +149,7 @@ type completionContext struct {
 
 	itemSet                *completionItemSet
 	listPkgs               func() ([]string, error)
+	lookupImportDoc        importDocLookup
 	supportedDirectImports []string
 	builtinMethods         func() builtinMethodTable
 
@@ -1098,21 +1099,15 @@ func (ctx *completionContext) collectImport() error {
 	if err != nil {
 		return fmt.Errorf("failed to list packages: %w", err)
 	}
+	ctx.itemSet.lookupImportDoc = ctx.lookupImportDoc
 	for _, pkgPath := range pkgs {
 		if ctx.supportedDirectImports != nil && !slices.Contains(ctx.supportedDirectImports, pkgPath) {
 			continue
-		}
-		var pkgName, detail string
-		if pkgDoc, _ := ctx.lookupPkgDoc(pkgPath); pkgDoc != nil {
-			pkgName = pkgDoc.Name
-			detail = pkgDoc.Doc
 		}
 		ctx.itemSet.addDefinitions(symbolDefinition{
 			ID: XGoDefinitionIdentifier{
 				Package: &pkgPath,
 			},
-			Overview: "package " + cmp.Or(pkgName, path.Base(pkgPath)),
-			Detail:   detail,
 
 			CompletionItemLabel:            pkgPath,
 			CompletionItemInsertText:       pkgPath,
@@ -2370,6 +2365,7 @@ type completionItemSet struct {
 	seenDefinitions             map[string]struct{}
 	documentationKind           MarkupKind
 	deferDocumentation          bool
+	lookupImportDoc             importDocLookup
 	display                     *typeDisplay
 	supportedKinds              map[CompletionItemKind]struct{}
 	isCompatibleWithCallResults func(sig *gotypes.Signature, def symbolDefinition) bool
@@ -2507,7 +2503,7 @@ func (s *completionItemSet) add(items ...CompletionItem) {
 
 // itemForDefinition builds a symbol candidate using the list's documentation mode.
 func (s *completionItemSet) itemForDefinition(def symbolDefinition) CompletionItem {
-	return def.completionItem(s.documentationKind, s.deferDocumentation)
+	return def.completionItem(s.documentationKind, s.deferDocumentation, s.lookupImportDoc)
 }
 
 // addDefinitions adds symbol definitions to the set.

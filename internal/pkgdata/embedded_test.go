@@ -14,3 +14,11 @@ func TestBuiltinMethodSource(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, source, "return s.toUpper()")
 }
+
+func TestEmbeddedImportDocumentation(t *testing.T) {
+	data, err := NewWithEmbedded(nil)
+	require.NoError(t, err)
+	name, detail := data.ImportDocumentation("math/rand/v2")
+	assert.Equal(t, "rand", name)
+	assert.NotEmpty(t, detail)
+}

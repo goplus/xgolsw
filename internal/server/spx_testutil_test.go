@@ -49,6 +49,12 @@ func newSpxTestServer(t testing.TB, files map[string][]byte) *Server {
 		}
 		return baseLookup(path)
 	}
+	s.lookupImportDoc = func(path string) (name, detail string) {
+		if path == SpxPkgPath {
+			return doc.Name, doc.Doc
+		}
+		return "", ""
+	}
 	proj.SetModule(newTestModule(t, modload.Module{Opt: &modfile.File{Projects: []*modfile.Project{{
 		Ext: ".spx", FullExt: "main.spx", Class: "Game", PkgPaths: []string{SpxPkgPath},
 		Works: []*modfile.Class{{Ext: ".spx", Class: "SpriteImpl", Embedded: true}},

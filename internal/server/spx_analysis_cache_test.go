@@ -302,7 +302,10 @@ var target *Runner
 		require.Len(t, want.Changes["file:///Runner.spx"], 1)
 		proj := s.getProj()
 		cached := requireFrameworkAnalysis(t, proj)
-		snapshot := New(proj.Snapshot(), nil, s.fileMapGetter, &MockScheduler{}, s.listPkgs, s.lookupPkgDoc, nil)
+		snapshot := New(proj.Snapshot(), nil, s.fileMapGetter, &MockScheduler{}, nil, nil)
+		snapshot.listPkgs = s.listPkgs
+		snapshot.lookupPkgDoc = s.lookupPkgDoc
+		snapshot.lookupImportDoc = s.lookupImportDoc
 		snapshot.workspaceRootURI = "file:///snapshot/"
 		proj.PutFile("main.spx", &xgo.File{Content: []byte("play \"Other\"\n")})
 		require.NoError(t, proj.RenameFile("Runner.spx", "Renamed.spx"))
