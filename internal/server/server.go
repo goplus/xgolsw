@@ -75,7 +75,6 @@ type Server struct {
 }
 
 // New creates a server from a configured project and package data providers.
-// It copies the paths to diagnose when imported directly by workspace source.
 func New(
 	proj *xgo.Project,
 	replier MessageReplier,
