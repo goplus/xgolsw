@@ -45,17 +45,17 @@ func TestParseServerOptions(t *testing.T) {
 	t.Run("Omitted", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
-		assert.Nil(t, options.PkgData)
+		assert.Empty(t, options.project.ClassFrameworkConfig)
+		assert.Nil(t, options.project.PkgData)
 	})
 	t.Run("ExplicitEmpty", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{
 			"classFrameworkConfig": "", "pkgDataZip": js.Global().Get("Uint8Array").New(0),
 		}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
-		require.NotNil(t, options.PkgData)
-		packages, err := options.PkgData.ListPkgs()
+		assert.Empty(t, options.project.ClassFrameworkConfig)
+		require.NotNil(t, options.project.PkgData)
+		packages, err := options.project.PkgData.ListPkgs()
 		require.NoError(t, err)
 		assert.NotContains(t, packages, testframework.PkgPath)
 	})
@@ -64,7 +64,7 @@ func TestParseServerOptions(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{"unsupportedImports": paths}))
 		require.NoError(t, err)
 		paths.SetIndex(0, "fmt")
-		assert.Equal(t, []string{"net/http", "syscall/js"}, options.UnsupportedImports)
+		assert.Equal(t, []string{"net/http", "syscall/js"}, options.unsupportedImports)
 	})
 	t.Run("CopiesBytes", func(t *testing.T) {
 		archive := testframework.NewPkgDataZip(t)
@@ -73,7 +73,7 @@ func TestParseServerOptions(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{"pkgDataZip": data}))
 		require.NoError(t, err)
 		data.SetIndex(0, 3)
-		doc, err := options.PkgData.GetPkgDoc(testframework.PkgPath)
+		doc, err := options.project.PkgData.GetPkgDoc(testframework.PkgPath)
 		require.NoError(t, err)
 		assert.Equal(t, testframework.NewPkgDoc(t), doc)
 	})

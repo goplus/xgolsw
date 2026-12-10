@@ -11,7 +11,7 @@ import (
 	"github.com/goplus/xgolsw/xgo"
 )
 
-// Options configures one language server.
+// Options configures a project and its package data.
 type Options struct {
 	// ClassFrameworkConfig contains class framework registrations in gox.mod
 	// syntax. An empty string selects only XGo's builtin class frameworks.
@@ -19,8 +19,6 @@ type Options struct {
 	// PkgData supplies immutable archives for this instance.
 	// Nil selects the embedded package data.
 	PkgData *pkgdata.Data
-	// UnsupportedImports lists package paths that are unsupported in direct imports from workspace source.
-	UnsupportedImports []string
 }
 
 // NewProject creates a project and its package data from an instance configuration.

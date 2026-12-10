@@ -50,6 +50,21 @@ func TestNew(t *testing.T) {
 		assert.Contains(t, hover.Contents.Value, `overview="var Count int"`)
 	})
 
+	t.Run("CopiesUnsupportedImports", func(t *testing.T) {
+		paths := []string{"unsafe"}
+		files := map[string][]byte{"main.xgo": []byte(`import _ "unsafe"`)}
+		proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
+		proj.PkgPath = "main"
+		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil, paths)
+		t.Cleanup(s.Close)
+		paths[0] = "fmt"
+
+		report, err := s.diagnosticsAt(s.requestProject())
+		require.NoError(t, err)
+		require.Len(t, report.diagnostics["file:///main.xgo"], 1)
+		assert.Equal(t, `import "unsafe" is not supported in this environment`, report.diagnostics["file:///main.xgo"][0].Message)
+	})
+
 	t.Run("InstanceIsolation", func(t *testing.T) {
 		var checks []func()
 		for _, name := range []string{"first", "second"} {
