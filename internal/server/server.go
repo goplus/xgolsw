@@ -136,6 +136,17 @@ func New(
 	}
 }
 
+// listImportPackages returns package paths available for direct source imports.
+func (s *Server) listImportPackages() ([]string, error) {
+	paths, err := s.listPkgs()
+	if err != nil || s.supportedImports == nil {
+		return paths, err
+	}
+	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
+		return !slices.Contains(s.supportedImports, path)
+	}), nil
+}
+
 // Close rejects new messages, cancels queued requests, and stops diagnostics.
 // Analysis already running may finish, but its messages are discarded.
 func (s *Server) Close() {

@@ -16,7 +16,8 @@ func TestServerImportPolicy(t *testing.T) {
 	const message = "import \"" + path + "\" is not supported in this environment"
 	s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
 	s.supportedImports = []string{"fmt"}
-	s.listPkgs = func() ([]string, error) { return []string{path, "fmt"}, nil }
+	packagePaths := []string{path, "fmt"}
+	s.listPkgs = func() ([]string, error) { return packagePaths, nil }
 	s.lookupPkgDoc = func(path string) (*pkgdoc.PkgDoc, error) {
 		return &pkgdoc.PkgDoc{Doc: "Package " + path + " provides test functions."}, nil
 	}
@@ -43,7 +44,8 @@ func TestServerImportPolicy(t *testing.T) {
 	}
 
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 1, Content: []byte("import \"f\n")}})
-	assert.ElementsMatch(t, []string{"fmt", path}, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
+	assert.Equal(t, []string{"fmt"}, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
+	assert.Equal(t, []string{path, "fmt"}, packagePaths)
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 2, Content: []byte("import _ \"" + path + "\"\n")}})
 	report, err = s.diagnosticsAt(s.requestProject())
 	require.NoError(t, err)
@@ -59,6 +61,11 @@ func TestServerImportPolicy(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, report.diagnostics["file:///main.xgo"], 1)
 	assert.Equal(t, `import "fmt" is not supported in this environment`, report.diagnostics["file:///main.xgo"][0].Message)
+
+	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 5, Content: []byte("import \"f\n")}})
+	assert.Empty(t, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
+	s.supportedImports = nil
+	assert.ElementsMatch(t, packagePaths, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
 
 	unrestricted := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
 	requireNoDiagnostics(t, unrestricted)

@@ -82,7 +82,7 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 			lookupPkgDoc: s.lookupPkgDoc,
 		},
 		itemSet:        newCompletionItemSet(documentationKind),
-		listPkgs:       s.listPkgs,
+		listPkgs:       s.listImportPackages,
 		builtinMethods: s.builtinMethods,
 		typeInfo:       typeInfo,
 		filename:       filename,
