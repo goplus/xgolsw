@@ -70,6 +70,8 @@ type Server struct {
 	analysisRevision   uint64
 	pendingDiagnostics map[DocumentURI]*diagnosticRequest
 	diagnosticsRunning bool
+
+	supportedDirectImports []string
 }
 
 // New creates a server from a configured project and package data providers.
@@ -80,6 +82,7 @@ func New(
 	scheduler Scheduler,
 	listPkgs func() ([]string, error),
 	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
+	supportedDirectImports []string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// Check the bundled methods with the imports configured for this server.
@@ -128,6 +131,8 @@ func New(
 		listPkgs:         listPkgs,
 		lookupPkgDoc:     lookupPkgDoc,
 		builtinMethods:   builtinMethods,
+
+		supportedDirectImports: slices.Clone(supportedDirectImports),
 	}
 }
 

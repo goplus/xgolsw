@@ -59,7 +59,7 @@ func NewXGoLanguageServer(this js.Value, args []js.Value) any {
 	if args[1].Type() != js.TypeFunction {
 		return errors.New("NewXGoLanguageServer: messageReplier argument must be a function")
 	}
-	var options config.Options
+	var options serverOptions
 	if len(args) == 3 && !args[2].IsUndefined() {
 		var err error
 		options, err = parseServerOptions(args[2])
@@ -74,11 +74,11 @@ func NewXGoLanguageServer(this js.Value, args []js.Value) any {
 	fileMapGetter := func() map[string]*xgo.File {
 		return s.readFiles(filesProvider)
 	}
-	project, data, err := config.NewProject(fileMapGetter(), options)
+	project, data, err := config.NewProject(fileMapGetter(), options.project)
 	if err != nil {
 		return fmt.Errorf("NewXGoLanguageServer: %w", err)
 	}
-	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc)
+	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc, options.supportedDirectImports)
 	return s.jsValue()
 }
 
@@ -166,9 +166,15 @@ func (s *XGoLanguageServer) Dispose() {
 	s.server.Close()
 }
 
+// serverOptions holds the WASM instance settings for the project and server.
+type serverOptions struct {
+	project                config.Options
+	supportedDirectImports []string
+}
+
 // parseServerOptions validates the optional JavaScript instance configuration.
-func parseServerOptions(value js.Value) (config.Options, error) {
-	var options config.Options
+func parseServerOptions(value js.Value) (serverOptions, error) {
+	var options serverOptions
 	if value.Type() != js.TypeObject || value.IsNull() || js.Global().Get("Array").Call("isArray", value).Bool() {
 		return options, errors.New("options must be an object")
 	}
@@ -176,16 +182,29 @@ func parseServerOptions(value js.Value) (config.Options, error) {
 		if frameworkConfig.Type() != js.TypeString {
 			return options, errors.New("classFrameworkConfig must be a string")
 		}
-		options.ClassFrameworkConfig = frameworkConfig.String()
+		options.project.ClassFrameworkConfig = frameworkConfig.String()
 	}
 	if data := value.Get("pkgDataZip"); !data.IsUndefined() {
 		if data.Type() != js.TypeObject || data.IsNull() || !data.InstanceOf(js.Global().Get("Uint8Array")) {
 			return options, errors.New("pkgDataZip must be a Uint8Array")
 		}
 		var err error
-		options.PkgData, err = pkgdata.NewWithEmbedded(JSUint8ArrayToBytes(data))
+		options.project.PkgData, err = pkgdata.NewWithEmbedded(JSUint8ArrayToBytes(data))
 		if err != nil {
 			return options, fmt.Errorf("invalid package data: %w", err)
+		}
+	}
+	if imports := value.Get("supportedDirectImports"); !imports.IsUndefined() {
+		if !js.Global().Get("Array").Call("isArray", imports).Bool() {
+			return options, errors.New("supportedDirectImports must be a string array")
+		}
+		options.supportedDirectImports = make([]string, imports.Length())
+		for i := range options.supportedDirectImports {
+			path := imports.Index(i)
+			if path.Type() != js.TypeString {
+				return options, errors.New("supportedDirectImports must be a string array")
+			}
+			options.supportedDirectImports[i] = path.String()
 		}
 	}
 	return options, nil

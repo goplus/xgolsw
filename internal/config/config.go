@@ -11,7 +11,7 @@ import (
 	"github.com/goplus/xgolsw/xgo"
 )
 
-// Options configures one language server.
+// Options configures a project and its package data.
 type Options struct {
 	// ClassFrameworkConfig contains class framework registrations in gox.mod
 	// syntax. An empty string selects only XGo's builtin class frameworks.

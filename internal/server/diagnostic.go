@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"iter"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/goplus/xgo/ast"
@@ -98,12 +99,12 @@ func (s *Server) diagnosticsAt(proj *xgo.Project) (*diagnosticResult, error) {
 	return result()
 }
 
-// collectDiagnostics collects syntax, type, analyzer, and framework diagnostics.
+// collectDiagnostics combines source, type checking, analyzer, and framework diagnostics.
 func (s *Server) collectDiagnostics(proj *xgo.Project) (*diagnosticResult, error) {
 	// Finish compiler AST rewrites before inspecting syntax in unchecked push snapshots.
-	proj.TypeInfo()
+	info, _ := proj.TypeInfo()
 	result := newDiagnosticResult()
-	if _, err := s.collectPackageSyntaxDiagnostics(proj, &result); err != nil {
+	if _, err := s.collectPackageSourceDiagnostics(proj, info, &result); err != nil {
 		return nil, err
 	}
 	s.collectTypeDiagnostics(proj, &result)
@@ -123,19 +124,49 @@ func (s *Server) collectDiagnostics(proj *xgo.Project) (*diagnosticResult, error
 	return &result, nil
 }
 
-// collectPackageSyntaxDiagnostics collects parse errors, including those from
-// files without an AST, and returns the possibly incomplete AST package.
-func (s *Server) collectPackageSyntaxDiagnostics(proj *xgo.Project, result *diagnosticResult) (*ast.Package, error) {
+// collectPackageSourceDiagnostics checks direct imports and collects parse
+// errors, including errors from files without an AST.
+func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, info *types.Info, result *diagnosticResult) (*ast.Package, error) {
 	astPkg, err := proj.ASTPackage()
 	if astPkg == nil {
 		return nil, err
 	}
 	for filename := range proj.Files() {
 		if proj.IsSourceFile(filename) {
-			s.collectSyntaxDiagnostics(proj, filename, result)
+			astFile := s.collectSyntaxDiagnostics(proj, filename, result)
+			if astFile != nil && s.supportedDirectImports != nil {
+				s.collectUnsupportedImportDiagnostics(proj, info, filename, astFile, result)
+			}
 		}
 	}
 	return astPkg, nil
+}
+
+// collectUnsupportedImportDiagnostics checks imports written in this source file.
+func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, info *types.Info, filename string, file *ast.File, result *diagnosticResult) {
+	uri := s.toDocumentURI(filename)
+	for _, spec := range file.Imports {
+		sourcePath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || sourcePath == "" {
+			continue
+		}
+		path := sourcePath
+		if info != nil {
+			if name := importPackageName(info, spec); name != nil {
+				path = name.Imported().Path()
+			} else if failedPath := info.FailedImportPaths[spec.Pos()]; failedPath != "" {
+				path = failedPath
+			}
+		}
+		if slices.Contains(s.supportedDirectImports, path) {
+			continue
+		}
+		result.addDiagnostics(uri, Diagnostic{
+			Severity: SeverityError,
+			Range:    RangeForASTFileNode(proj, file, spec.Path),
+			Message:  fmt.Sprintf("import %q is not supported in this environment", sourcePath),
+		})
+	}
 }
 
 // collectSyntaxDiagnostics collects parse errors and returns the possibly incomplete AST.

@@ -29,6 +29,7 @@ func TestNew(t *testing.T) {
 		s := New(proj, nil, fileMapGetter(files), &MockScheduler{},
 			func() ([]string, error) { return nil, nil },
 			func(string) (*pkgdoc.PkgDoc, error) { return nil, fs.ErrNotExist },
+			nil,
 		)
 		assert.Same(t, proj, s.getProj())
 		assert.Equal(t, "example.com/project", proj.PkgPath)
@@ -47,6 +48,21 @@ func TestNew(t *testing.T) {
 		require.NotNil(t, hover)
 		assert.Contains(t, hover.Contents.Value, `def-id="xgo:example.com/project?App.Count"`)
 		assert.Contains(t, hover.Contents.Value, `overview="var Count int"`)
+	})
+
+	t.Run("CopiesSupportedDirectImports", func(t *testing.T) {
+		paths := []string{"fmt"}
+		files := map[string][]byte{"main.xgo": []byte(`import _ "unsafe"`)}
+		proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
+		proj.PkgPath = "main"
+		s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, nil, nil, paths)
+		t.Cleanup(s.Close)
+		paths[0] = "unsafe"
+
+		report, err := s.diagnosticsAt(s.requestProject())
+		require.NoError(t, err)
+		require.Len(t, report.diagnostics["file:///main.xgo"], 1)
+		assert.Equal(t, `import "unsafe" is not supported in this environment`, report.diagnostics["file:///main.xgo"][0].Message)
 	})
 
 	t.Run("InstanceIsolation", func(t *testing.T) {
@@ -88,7 +104,7 @@ var _ framework.Item
 					return nil, fs.ErrNotExist
 				}
 			}
-			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc)
+			s := New(proj, nil, fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc, nil)
 			check := func() {
 				t.Helper()
 

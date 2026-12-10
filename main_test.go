@@ -31,6 +31,9 @@ func TestParseServerOptions(t *testing.T) {
 		{"String", "", "options must be an object"},
 		{"NullFrameworkConfig", map[string]any{"classFrameworkConfig": nil}, "classFrameworkConfig must be a string"},
 		{"NumberFrameworkConfig", map[string]any{"classFrameworkConfig": 1}, "classFrameworkConfig must be a string"},
+		{"NullSupportedDirectImports", map[string]any{"supportedDirectImports": nil}, "supportedDirectImports must be a string array"},
+		{"StringSupportedDirectImports", map[string]any{"supportedDirectImports": "net/http"}, "supportedDirectImports must be a string array"},
+		{"NonStringImport", map[string]any{"supportedDirectImports": []any{"net/http", 1}}, "supportedDirectImports must be a string array"},
 		{"NullArchive", map[string]any{"pkgDataZip": nil}, "pkgDataZip must be a Uint8Array"},
 		{"ArrayArchive", map[string]any{"pkgDataZip": []any{}}, "pkgDataZip must be a Uint8Array"},
 	} {
@@ -42,19 +45,29 @@ func TestParseServerOptions(t *testing.T) {
 	t.Run("Omitted", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
-		assert.Nil(t, options.PkgData)
+		assert.Empty(t, options.project.ClassFrameworkConfig)
+		assert.Nil(t, options.project.PkgData)
+		assert.Nil(t, options.supportedDirectImports)
 	})
 	t.Run("ExplicitEmpty", func(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{
-			"classFrameworkConfig": "", "pkgDataZip": js.Global().Get("Uint8Array").New(0),
+			"supportedDirectImports": js.Global().Get("Array").New(0),
+			"classFrameworkConfig":   "", "pkgDataZip": js.Global().Get("Uint8Array").New(0),
 		}))
 		require.NoError(t, err)
-		assert.Empty(t, options.ClassFrameworkConfig)
-		require.NotNil(t, options.PkgData)
-		packages, err := options.PkgData.ListPkgs()
+		assert.Empty(t, options.project.ClassFrameworkConfig)
+		assert.Equal(t, []string{}, options.supportedDirectImports)
+		require.NotNil(t, options.project.PkgData)
+		packages, err := options.project.PkgData.ListPkgs()
 		require.NoError(t, err)
 		assert.NotContains(t, packages, testframework.PkgPath)
+	})
+	t.Run("CopiesImportPaths", func(t *testing.T) {
+		paths := js.ValueOf([]any{"bytes", "strings"})
+		options, err := parseServerOptions(js.ValueOf(map[string]any{"supportedDirectImports": paths}))
+		require.NoError(t, err)
+		paths.SetIndex(0, "fmt")
+		assert.Equal(t, []string{"bytes", "strings"}, options.supportedDirectImports)
 	})
 	t.Run("CopiesBytes", func(t *testing.T) {
 		archive := testframework.NewPkgDataZip(t)
@@ -63,7 +76,7 @@ func TestParseServerOptions(t *testing.T) {
 		options, err := parseServerOptions(js.ValueOf(map[string]any{"pkgDataZip": data}))
 		require.NoError(t, err)
 		data.SetIndex(0, 3)
-		doc, err := options.PkgData.GetPkgDoc(testframework.PkgPath)
+		doc, err := options.project.PkgData.GetPkgDoc(testframework.PkgPath)
 		require.NoError(t, err)
 		assert.Equal(t, testframework.NewPkgDoc(t), doc)
 	})
@@ -427,7 +440,7 @@ func TestXGoLanguageServerReadFiles(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringConversion", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		content := js.Global().Get("Uint8Array").New(1)
@@ -853,7 +866,7 @@ func interceptJSONParse(t *testing.T, beforeParse func()) {
 
 func TestXGoLanguageServerDispose(t *testing.T) {
 	t.Run("CopiedCallbackRevoked", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		var calls int
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			calls++
@@ -873,7 +886,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			name = "DisposeDuringProviderError"
 		}
 		t.Run(name, func(t *testing.T) {
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			t.Cleanup(func() { value.Call("dispose") })
 			body := `throw new Error("provider failed")`
@@ -892,7 +905,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	}
 
 	t.Run("GoPanicAfterDisposal", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			value.Call("dispose")
@@ -915,7 +928,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringReplyError", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		callback := js.Global().Get("Function").New("dispose", `dispose(); throw new Error("reply failed")`)
@@ -950,7 +963,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 		create := func() (js.Value, weak.Pointer[XGoLanguageServer]) {
 			t.Helper()
 
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			pointer := weak.Make(s)
 			value.Call("dispose")
@@ -1015,7 +1028,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			{name: "ResponseResult", message: response, disposeAt: 2},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 				value := s.jsValue()
 				t.Cleanup(func() { value.Call("dispose") })
 				reply := js.FuncOf(func(_ js.Value, _ []js.Value) any {
