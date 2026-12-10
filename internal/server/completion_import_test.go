@@ -102,9 +102,27 @@ import (
 			assert.Equal(t, new("fmt"), data.Definition.Package)
 			require.NotNil(t, item.Documentation)
 			doc := requireValueAs[MarkupContent](t, item.Documentation.Value)
+			assert.Contains(t, doc.Value, `overview="package fmt"`)
 			assert.Contains(t, doc.Value, "Package fmt formats values.")
 		})
 	}
+
+	t.Run("DeclaredPackageName", func(t *testing.T) {
+		const pkgPath = "example.com/version/v2"
+		source, position := typeDisplayTestSource(t, "import \"|"+pkgPath+"\"\n")
+		s := newTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
+		s.listPkgs = func() ([]string, error) { return []string{pkgPath}, nil }
+		s.lookupPkgDoc = func(string) (*pkgdoc.PkgDoc, error) {
+			return &pkgdoc.PkgDoc{Name: "versioned"}, nil
+		}
+
+		item := completionItemByLabel(completionItemsAt(t, s, "main.xgo", position), pkgPath)
+		require.NotNil(t, item)
+		assert.Equal(t, pkgPath, item.InsertText)
+		require.NotNil(t, item.Documentation)
+		doc := requireValueAs[MarkupContent](t, item.Documentation.Value)
+		assert.Contains(t, doc.Value, `overview="package versioned"`)
+	})
 
 	t.Run("EmptyPackageList", func(t *testing.T) {
 		s := newTestServer(t, map[string][]byte{"main.xgo": []byte("import \"f\n")})

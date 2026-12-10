@@ -37,8 +37,8 @@ func TestPkgDataGen(t *testing.T) {
 			outputFile: "xgo-builtins.zip",
 		},
 		{
-			name: "DefaultsWithAdditionalPackages", args: []string{"builtin", "math/rand/v2", "math/rand/v2"},
-			pkgPaths: append(slices.Clone(defaultPkgPaths), "math/rand/v2"), outputFile: "defaults.zip",
+			name: "DefaultsWithAdditionalPackages", args: []string{"builtin", "debug/elf", "debug/elf"},
+			pkgPaths: append(slices.Clone(defaultPkgPaths), "debug/elf"), outputFile: "defaults.zip",
 		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
