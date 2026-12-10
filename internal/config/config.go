@@ -19,7 +19,7 @@ type Options struct {
 	// PkgData supplies immutable archives for this instance.
 	// Nil selects the embedded package data.
 	PkgData *pkgdata.Data
-	// UnsupportedImports lists package paths that workspace source cannot import directly.
+	// UnsupportedImports lists package paths that are unsupported in direct imports from workspace source.
 	UnsupportedImports []string
 }
 
@@ -44,7 +44,6 @@ func NewProject(files map[string]*xgo.File, options Options) (*xgo.Project, *pkg
 	project := xgo.NewProject(nil, files, xgo.FeatAll)
 	project.PkgPath = "main"
 	project.SetModule(module)
-	project.SetUnsupportedImports(options.UnsupportedImports)
 	project.Importer = internal.NewImporter(data.OpenExport)
 	return project, data, nil
 }

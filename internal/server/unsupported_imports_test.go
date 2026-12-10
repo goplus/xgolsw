@@ -13,10 +13,9 @@ import (
 func TestServerUnsupportedImports(t *testing.T) {
 	const path = importTestPkgPath
 	const source = "import (\n\tblocked \"" + path + "\"\n\t\"fmt\"\n)\nfmt.Println(1)\nprintln blocked.Value\n"
-	const message = "cannot import \"" + path + "\": package is not supported in this environment"
+	const message = "import \"" + path + "\" is not supported in this environment"
 	s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
-	proj := s.getProj()
-	proj.SetUnsupportedImports([]string{path})
+	s.unsupportedImports = []string{path}
 	s.listPkgs = func() ([]string, error) { return []string{path, "fmt"}, nil }
 	s.lookupPkgDoc = func(path string) (*pkgdoc.PkgDoc, error) {
 		return &pkgdoc.PkgDoc{Doc: "Package " + path + " provides test functions."}, nil
@@ -24,12 +23,15 @@ func TestServerUnsupportedImports(t *testing.T) {
 
 	report, err := s.diagnosticsAt(s.requestProject())
 	require.NoError(t, err)
-	assert.Contains(t, report.diagnostics["file:///main.xgo"], Diagnostic{
+	require.Len(t, report.diagnostics["file:///main.xgo"], 1)
+	assert.Equal(t, Diagnostic{
 		Severity: SeverityError,
 		Message:  message,
 		Range:    Range{Start: Position{Line: 1, Character: 9}, End: Position{Line: 1, Character: uint32(9 + len(path) + 2)}},
-	})
-	assert.NotContains(t, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Line: 5, Character: 16})), "Value")
+	}, report.diagnostics["file:///main.xgo"][0])
+	_, err = s.requestProject().TypeInfo()
+	require.NoError(t, err)
+	assert.Contains(t, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Line: 5, Character: 16})), "Value")
 	assert.Contains(t, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Line: 4, Character: 4})), "println")
 	for _, pos := range []Position{{Line: 1, Character: 12}, {Line: 5, Character: 17}} {
 		hover, err := s.textDocumentHover(&HoverParams{TextDocumentPositionParams: TextDocumentPositionParams{
@@ -37,20 +39,22 @@ func TestServerUnsupportedImports(t *testing.T) {
 			Position:     pos,
 		}})
 		require.NoError(t, err)
-		assert.Nil(t, hover)
+		assert.NotNil(t, hover)
 	}
 
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 1, Content: []byte("import \"f\n")}})
-	assert.Equal(t, []string{"fmt"}, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
+	assert.ElementsMatch(t, []string{"fmt", path}, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 2, Content: []byte("import _ \"" + path + "\"\n")}})
 	report, err = s.diagnosticsAt(s.requestProject())
 	require.NoError(t, err)
 	require.Len(t, report.diagnostics["file:///main.xgo"], 1)
 	assert.Equal(t, message, report.diagnostics["file:///main.xgo"][0].Message)
 
+	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 3, Content: []byte("import _ \"fmt\"\n")}})
+	requireNoDiagnostics(t, s)
+
 	unrestricted := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
-	_, err = unrestricted.requestProject().TypeInfo()
-	assert.NoError(t, err)
+	requireNoDiagnostics(t, unrestricted)
 }
 
 // A package can require a restricted path while initializing its XGo declarations.
@@ -60,8 +64,8 @@ func TestServerUnsupportedImportsPreserveDependencies(t *testing.T) {
 	s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(`import allowed "example.com/allowed"
 println allowed.Name
 `)})
+	s.unsupportedImports = []string{blockedPath}
 	proj := s.getProj()
-	proj.SetUnsupportedImports([]string{blockedPath})
 	base := proj.Importer
 	dependency, err := base.Import(blockedPath)
 	require.NoError(t, err)

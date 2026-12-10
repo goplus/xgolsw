@@ -6,6 +6,7 @@ import (
 	"io/fs"
 	"iter"
 	"slices"
+	"strconv"
 	"sync"
 
 	"github.com/goplus/xgo/ast"
@@ -132,10 +133,29 @@ func (s *Server) collectPackageSyntaxDiagnostics(proj *xgo.Project, result *diag
 	}
 	for filename := range proj.Files() {
 		if proj.IsSourceFile(filename) {
-			s.collectSyntaxDiagnostics(proj, filename, result)
+			astFile := s.collectSyntaxDiagnostics(proj, filename, result)
+			if astFile != nil && len(s.unsupportedImports) != 0 {
+				s.collectUnsupportedImportDiagnostics(proj, filename, astFile, result)
+			}
 		}
 	}
 	return astPkg, nil
+}
+
+// collectUnsupportedImportDiagnostics checks imports written in this source file.
+func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, filename string, file *ast.File, result *diagnosticResult) {
+	uri := s.toDocumentURI(filename)
+	for _, spec := range file.Imports {
+		path, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || !slices.Contains(s.unsupportedImports, path) {
+			continue
+		}
+		result.addDiagnostics(uri, Diagnostic{
+			Severity: SeverityError,
+			Range:    RangeForNode(proj, spec.Path),
+			Message:  fmt.Sprintf("import %q is not supported in this environment", path),
+		})
+	}
 }
 
 // collectSyntaxDiagnostics collects parse errors and returns the possibly incomplete AST.

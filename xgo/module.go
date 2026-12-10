@@ -135,11 +135,6 @@ func (p *Project) SetModule(module *Module) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	p.module = module
-	p.invalidateConfiguration()
-}
-
-// invalidateConfiguration discards analysis after a configuration change. The caller holds p.mu.
-func (p *Project) invalidateConfiguration() {
 	p.cacheRevision++
 	p.sourceRevision = new(byte)
 	clear(p.caches)

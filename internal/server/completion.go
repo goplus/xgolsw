@@ -1073,9 +1073,6 @@ func (ctx *completionContext) collectImport() error {
 		return fmt.Errorf("failed to list packages: %w", err)
 	}
 	for _, pkgPath := range pkgs {
-		if ctx.proj.IsUnsupportedImport(pkgPath) {
-			continue
-		}
 		var detail string
 		if pkgDoc, _ := ctx.lookupPkgDoc(pkgPath); pkgDoc != nil {
 			detail = pkgDoc.Doc

@@ -53,6 +53,7 @@ type Server struct {
 	cancelCauseFuncs   sync.Map      // Map of request IDs to cancel functions (with cause).
 	listPkgs           func() ([]string, error)
 	lookupPkgDoc       func(string) (*pkgdoc.PkgDoc, error)
+	unsupportedImports []string
 	scheduler          Scheduler
 	initMu             sync.Mutex
 	clientCapabilities ClientCapabilities
@@ -70,6 +71,7 @@ type Server struct {
 }
 
 // New creates a server from a configured project and package data providers.
+// It copies the paths to diagnose when imported directly by workspace source.
 func New(
 	proj *xgo.Project,
 	replier MessageReplier,
@@ -77,6 +79,7 @@ func New(
 	scheduler Scheduler,
 	listPkgs func() ([]string, error),
 	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
+	unsupportedImports ...string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	proj.RegisterSourceCacheBuilder(enumInfoCacheKind{}, buildEnumInfoCache)
@@ -96,16 +99,17 @@ func New(
 	proj.RegisterFileCacheBuilder(notRecommendedFileCacheKind{}, buildNotRecommendedFileCache)
 	proj.RegisterFileCacheBuilder(documentCacheKind{}, buildDocumentCache)
 	return &Server{
-		ctx:              ctx,
-		cancel:           cancel,
-		workspaceRootURI: "file:///",
-		workspaceRootFS:  proj,
-		replier:          replier,
-		analyzers:        initAnalyzers(true),
-		fileMapGetter:    fileMapGetter,
-		scheduler:        scheduler,
-		listPkgs:         listPkgs,
-		lookupPkgDoc:     lookupPkgDoc,
+		ctx:                ctx,
+		cancel:             cancel,
+		workspaceRootURI:   "file:///",
+		workspaceRootFS:    proj,
+		replier:            replier,
+		analyzers:          initAnalyzers(true),
+		fileMapGetter:      fileMapGetter,
+		scheduler:          scheduler,
+		listPkgs:           listPkgs,
+		lookupPkgDoc:       lookupPkgDoc,
+		unsupportedImports: slices.Clone(unsupportedImports),
 	}
 }
 
