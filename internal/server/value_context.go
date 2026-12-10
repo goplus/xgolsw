@@ -595,6 +595,36 @@ func expectedExprTypes(info *types.Info, path []ast.Node) []gotypes.Type {
 	return nil
 }
 
+// compilerCallLHS returns the result count XGo passes to Gogen while compiling
+// the call. Gogen uses a count of two to check arity during overload selection.
+func compilerCallLHS(path []ast.Node) int {
+	count, wraps := 1, 0
+	for i, parent := range path[1:] {
+		switch parent := parent.(type) {
+		case *ast.ParenExpr:
+			continue
+		case *ast.ErrWrapExpr:
+			if parent.X == path[i] {
+				wraps++
+				continue
+			}
+		case *ast.AssignStmt:
+			if len(parent.Rhs) == 1 && parent.Rhs[0] == path[i] {
+				count = len(parent.Lhs)
+			}
+		case *ast.ValueSpec:
+			// XGo's initializer compiler uses lhs=2 only for two names.
+			if len(parent.Values) == 1 && len(parent.Names) == 2 {
+				count = 2
+			}
+		case *ast.ExprStmt, *ast.ReturnStmt, *ast.DeferStmt, *ast.GoStmt:
+			return 0
+		}
+		break
+	}
+	return count + wraps
+}
+
 // expectedCalleeResultTypes resolves a call's surrounding value context.
 // A blank or newly inferred destination constrains arity without constraining
 // the corresponding result's type.

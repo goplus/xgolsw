@@ -68,15 +68,21 @@ func Error() string { return "error" }
 
 func setImportTestFrameworkMethods(t testing.TB, s *Server, methods string) {
 	t.Helper()
-	proj := s.getProj()
-	file, err := goparser.ParseFile(proj.Fset, "framework.go", `package framework
+	setImportTestFrameworkSource(t, s, `package framework
 const XGoPackage = true
 type App struct{}
 type Item struct{}
 func XGot_App_Main(app any, items ...any) {}
-`+methods, 0)
+`+methods)
+}
+
+func setImportTestFrameworkSource(t testing.TB, s *Server, source string) {
+	t.Helper()
+	proj := s.getProj()
+	file, err := goparser.ParseFile(proj.Fset, "framework.go", source, 0)
 	require.NoError(t, err)
-	framework, err := new(gotypes.Config).Check(testframework.PkgPath, proj.Fset, []*goast.File{file}, nil)
+	config := gotypes.Config{Importer: proj.Importer}
+	framework, err := config.Check(testframework.PkgPath, proj.Fset, []*goast.File{file}, nil)
 	require.NoError(t, err)
 	fallback := proj.Importer
 	proj.Importer = testImporterFunc(func(path string) (*gotypes.Package, error) {

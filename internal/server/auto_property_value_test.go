@@ -68,7 +68,7 @@ func (value Value) XGo_Rcast(extra int) int { return extra }
 	cb := resolver.codeBuilder()
 	value, native := resolver.conversionValue(gotypes.Typ[gotypes.Int], []*gogen.Element{
 		{Val: goast.NewIdent("value"), Type: obj.Type()},
-	}, false)
+	}, 1, false)
 	assert.Same(t, gotypes.Typ[gotypes.Invalid], value.Type)
 	assert.False(t, native)
 	assert.Zero(t, cb.InternalStack().Len())

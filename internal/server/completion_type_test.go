@@ -64,7 +64,7 @@ func TestCompletionContextWrittenCompositeValue(t *testing.T) {
 		{name: "MixedStructElements", literal: `Record{Count: 1, 2}`, want: gotypes.Typ[gotypes.Invalid]},
 		{name: "NonIdentifierStructKey", literal: `Record{"Count": 1}`, want: gotypes.Typ[gotypes.Invalid]},
 		{name: "ExtraStructElement", literal: `Record{1, 2, 3}`, want: gotypes.Typ[gotypes.Invalid]},
-		{name: "UnresolvedMapKey", literal: `map[string]int{missing: 1}`, want: gotypes.Typ[gotypes.Invalid]},
+		{name: "UnresolvedMapKey", literal: `map[string]int{missing: 1}`},
 		{name: "UnkeyedMapElement", literal: `map[string]int{1}`, want: gotypes.Typ[gotypes.Invalid]},
 		{name: "ImplicitArrayIndex", literal: `[4]int{2: 1, 2}`, want: gotypes.NewArray(gotypes.Typ[gotypes.Int], 4)},
 	} {

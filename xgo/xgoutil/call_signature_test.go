@@ -444,6 +444,33 @@ func TestResolvedCallExprArgsForSignature(t *testing.T) {
 	assert.Equal(t, 1, count)
 }
 
+func TestResolvedVariadicCallExprArgs(t *testing.T) {
+	intType := gotypes.Typ[gotypes.Int]
+	sliceType := gotypes.NewSlice(intType)
+	for _, tt := range []struct {
+		name, source string
+		want         []gotypes.Type
+	}{
+		{name: "CallEllipsis", source: "use(values...)", want: []gotypes.Type{sliceType}},
+		{name: "TupleEllipsisValues", source: "use((first, second ...))", want: []gotypes.Type{intType, intType}},
+		{name: "TupleEllipsisLiterals", source: "use(([1], [2]...))", want: []gotypes.Type{sliceType, sliceType}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, err := parser.ParseExpr(tt.source)
+			require.NoError(t, err)
+			call, ok := expr.(*ast.CallExpr)
+			require.True(t, ok)
+			fun := newTestFunc(nil, "use", true, gotypes.NewParam(token.NoPos, nil, "values", sliceType))
+			sig := fun.Signature()
+			var actual []gotypes.Type
+			for arg := range ResolvedCallExprArgsForSignature(nil, call, fun, sig, sig.Params()) {
+				actual = append(actual, arg.ExpectedType)
+			}
+			assert.Equal(t, tt.want, actual)
+		})
+	}
+}
+
 func TestBindCallExprParamsKeywordInference(t *testing.T) {
 	intType, stringType := gotypes.Typ[gotypes.Int], gotypes.Typ[gotypes.String]
 	for _, tt := range []struct {
@@ -552,6 +579,7 @@ func TestCallExprSignatureInfererInfer(t *testing.T) {
 		{name: "UnsupportedKeyword", source: "use(first, value = second)", first: intType},
 		{name: "VariadicEllipsis", source: "use(first, second...)", first: intType, replacement: gotypes.NewSlice(intType), variadic: true, wantChecked: true, want: intType},
 		{name: "VariadicExpansion", source: "use(first, second, 3)", first: intType, variadic: true, wantChecked: true, want: intType},
+		{name: "VariadicTupleEllipsis", source: "use((first, second, 3 ...))", first: intType, variadic: true, wantChecked: true, want: intType},
 		{name: "NonVariadicEllipsis", source: "use(first, second...)", wantChecked: true},
 		{name: "MissingFixedArgument", source: "use()", variadic: true},
 	} {
@@ -561,11 +589,12 @@ func TestCallExprSignatureInfererInfer(t *testing.T) {
 			call, ok := expr.(*ast.CallExpr)
 			require.True(t, ok)
 			info := newTestTypeInfo(nil, nil)
-			if len(call.Args) > 0 && tt.first != nil {
-				info.Types[call.Args[0]] = gotypes.TypeAndValue{Type: tt.first}
-			}
-			if len(call.Args) > 0 {
-				for _, arg := range call.Args[1:] {
+			args, _ := CallExprArgs(info, call, nil)
+			if len(args) > 0 {
+				if tt.first != nil {
+					info.Types[args[0]] = gotypes.TypeAndValue{Type: tt.first}
+				}
+				for _, arg := range args[1:] {
 					info.Types[arg] = gotypes.TypeAndValue{Type: intType}
 				}
 			}
@@ -659,6 +688,48 @@ func TestCallExprSignatureInfererInfer(t *testing.T) {
 		require.NotNil(t, got)
 		assert.Same(t, intType, got.Results().At(0).Type())
 	})
+
+	for _, tt := range []struct {
+		name      string
+		second    gotypes.Type
+		variadic  bool
+		wantMatch bool
+	}{
+		{name: "VariadicMultiValueOperand", second: intType, variadic: true, wantMatch: true},
+		{name: "PartialMultiValueOperand", second: gotypes.Typ[gotypes.Invalid], variadic: true, wantMatch: true},
+		{name: "IncompatibleMultiValueOperand", second: stringType, variadic: true},
+		{name: "NonVariadicMultiValueOperand", second: intType},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, err := parser.ParseExpr("use(pair())")
+			require.NoError(t, err)
+			call, ok := expr.(*ast.CallExpr)
+			require.True(t, ok)
+			info := newTestTypeInfo(nil, nil)
+			values := gotypes.NewTuple(
+				gotypes.NewVar(token.NoPos, nil, "", intType),
+				gotypes.NewVar(token.NoPos, nil, "", tt.second),
+			)
+			param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "T", nil), intType)
+			var valueType gotypes.Type = intType
+			if tt.variadic {
+				valueType = gotypes.NewSlice(intType)
+			}
+			sig := gotypes.NewSignatureType(nil, nil, []*gotypes.TypeParam{param},
+				gotypes.NewTuple(gotypes.NewParam(token.NoPos, nil, "values", valueType)),
+				gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", param)), tt.variadic)
+
+			var inferer CallExprSignatureInferer
+			got, checked := inferer.Infer(info, call, nil, sig, sig.Params(), call.Args[0], values)
+			require.True(t, checked)
+			if tt.wantMatch {
+				require.NotNil(t, got)
+				assert.Same(t, intType, got.Results().At(0).Type())
+			} else {
+				assert.Nil(t, got)
+			}
+		})
+	}
 
 	for _, tt := range []struct {
 		name, source string

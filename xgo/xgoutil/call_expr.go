@@ -31,6 +31,7 @@ import (
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgo/x/typesutil/typeparams"
 	"github.com/goplus/xgolsw/internal/analysis/ast/astutil"
+	"github.com/goplus/xgolsw/internal/gogenutil"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/qiniu/x/stringutil"
 )
@@ -925,10 +926,11 @@ func (i *CallExprSignatureInferer) inferencePackage() *gogen.Package {
 // The compiler package applies XGo's inference rules. Partial inference
 // leaves operand validation to the caller.
 func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.Signature, params *gotypes.Tuple, typeArgs []gotypes.Type,
-	typeArgCount int, args []ast.Expr, receiver gotypes.TypeAndValue, ellipsis bool, edited ast.Expr,
+	typeArgCount int, args []ast.Expr, receiver gotypes.TypeAndValue, operandEllipsis bool, edited ast.Expr,
 	valueOf func(ast.Expr) gotypes.TypeAndValue, checkedPackage func() *gogen.Package, partial bool,
 ) (*gotypes.Signature, bool) {
 	check := checkedPackage != nil && !partial
+	ellipsis := call.Ellipsis.IsValid()
 	receiverCount := 0
 	if receiver.Type != nil {
 		receiverCount = 1
@@ -1081,7 +1083,7 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 				}
 			}
 			param := resolvedCallExprParamIndex(bound, bound.Params(), i)
-			want := resolvedCallExprArgType(bound, bound.Params(), param, ellipsis && i == len(operands)-1)
+			want := resolvedCallExprArgType(bound, bound.Params(), param, operandEllipsis)
 			operand.Type = CallCompositeLiteralType(operand.Type, want)
 		}
 	}
@@ -1090,13 +1092,36 @@ func inferCallExprSignature(info *types.Info, call *ast.CallExpr, sig *gotypes.S
 		flags = gogen.InstrFlagEllipsis
 	}
 	fn := &gogen.Element{Val: ident, Type: sig}
-	instance, err := gogen.InferFunc(pkg, fn, sig, typeArgs, operands, flags)
+	instance, err := gogenutil.InferFunc(pkg, fn, sig, typeArgs, operands, flags)
 	if err != nil {
 		return nil, check
 	}
 	instantiated := instance.(*gotypes.Signature)
 	if check {
 		instantiatedParams := instantiated.Params()
+		if len(operands) == 1 && !ellipsis {
+			if results, ok := operands[0].Type.(*gotypes.Tuple); ok && results.Len() > 1 {
+				// Gogen expands a sole call operand only after inference.
+				if !instantiated.Variadic() && results.Len() != instantiatedParams.Len() {
+					return nil, true
+				}
+				for i := range results.Len() {
+					typ := results.At(i).Type()
+					if typ == gotypes.Typ[gotypes.Invalid] {
+						continue
+					}
+					param := resolvedCallExprParamIndex(instantiated, instantiatedParams, i)
+					want := instantiatedParams.At(param).Type()
+					if instantiated.Variadic() && param == instantiatedParams.Len()-1 {
+						want = variadicValueType(want)
+					}
+					if !CallValueTypeMatches(info, gotypes.TypeAndValue{Type: typ}, want) {
+						return nil, true
+					}
+				}
+				return instantiated, true
+			}
+		}
 		for i, operand := range operands {
 			param := resolvedCallExprParamIndex(instantiated, instantiatedParams, i)
 			want := resolvedCallExprArgType(instantiated, instantiatedParams, param, ellipsis && i == len(operands)-1)
@@ -1231,6 +1256,10 @@ func callExprXGoxTypeArgCount(typeInfo *types.Info, expr *ast.CallExpr, sig *got
 	for i := 0; i < min(typeArgCount, len(args)); i++ {
 		isType, known := IsTypeExpr(typeInfo, args[i])
 		if !known {
+			// An unfinished call still begins the value arguments.
+			if _, call := astutil.Unparen(args[i]).(*ast.CallExpr); call && i > 0 {
+				return i
+			}
 			return typeArgCount
 		}
 		if !isType {
@@ -2414,14 +2443,16 @@ func sameResolvedCallExprKwargTarget(resolved *ResolvedCallExprKwargTarget, targ
 }
 
 // CallExprArgs returns positional arguments after tuple expansion using the
-// supplied fixed parameters and reports whether the final argument uses
-// ellipsis. Use [CallExprArgsForSignature] for a resolved call.
+// supplied fixed parameters and reports whether operand lowering uses ellipsis.
+// Use [CallExprArgsForSignature] for a resolved call.
 func CallExprArgs(typeInfo *types.Info, expr *ast.CallExpr, params *gotypes.Tuple) ([]ast.Expr, bool) {
 	return CallExprArgsForSignature(typeInfo, expr, nil, params)
 }
 
 // CallExprArgsForSignature returns positional arguments after XGo tuple
-// expansion and reports whether the final argument uses ellipsis.
+// expansion and reports whether operand lowering uses ellipsis. For a
+// fixed-arity call, a tuple ellipsis only forces expansion. Call matching
+// uses the enclosing call's ellipsis.
 // params holds the source-visible parameters for sig.
 func CallExprArgsForSignature(typeInfo *types.Info, expr *ast.CallExpr, sig *gotypes.Signature, params *gotypes.Tuple) ([]ast.Expr, bool) {
 	ellipsis := expr.Ellipsis.IsValid()
@@ -2436,7 +2467,7 @@ func CallExprArgsForSignature(typeInfo *types.Info, expr *ast.CallExpr, sig *got
 		return expr.Args, ellipsis
 	}
 	if tuple.Ellipsis.IsValid() || !callExprKeepsTupleArgument(typeInfo, expr, sig, params) {
-		return tuple.Elts, tuple.Ellipsis.IsValid()
+		return tuple.Elts, tuple.Ellipsis.IsValid() && (sig == nil || sig.Variadic())
 	}
 	return expr.Args, ellipsis
 }
@@ -2557,6 +2588,7 @@ func resolvedCallExprArgs(typeInfo *types.Info, expr *ast.CallExpr, fun *gotypes
 			kwarg = resolveCallExprKwarg(typeInfo, expr, sig, params, useCheckedKwargs)
 		}
 		args, ellipsis := CallExprArgsForSignature(typeInfo, expr, sig, params)
+		callEllipsis := expr.Ellipsis.IsValid()
 		start, end := 0, len(args)
 		if target != nil {
 			start = SourceExprIndex(args, target)
@@ -2567,7 +2599,15 @@ func resolvedCallExprArgs(typeInfo *types.Info, expr *ast.CallExpr, fun *gotypes
 		}
 		for i := start; i < end; i++ {
 			arg := args[i]
-			argEllipsis := ellipsis && i == len(args)-1
+			argEllipsis := callEllipsis && i == len(args)-1
+			if ellipsis && !callEllipsis {
+				// A tuple ellipsis gives contextual operands the slice type.
+				// Independently typed operands are passed as separate values.
+				switch arg.(type) {
+				case *ast.ArrowExpr, *ast.LambdaExpr, *ast.CompositeLit, *ast.TupleLit, *ast.SliceLit, *ast.NumberUnitLit:
+					argEllipsis = true
+				}
+			}
 			paramIndex := i
 			if kwarg != nil && i >= kwarg.argIndex {
 				paramIndex++
