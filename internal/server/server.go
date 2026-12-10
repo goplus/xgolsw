@@ -71,7 +71,7 @@ type Server struct {
 	pendingDiagnostics map[DocumentURI]*diagnosticRequest
 	diagnosticsRunning bool
 
-	supportedImports []string
+	supportedDirectImports []string
 }
 
 // New creates a server from a configured project and package data providers.
@@ -82,7 +82,7 @@ func New(
 	scheduler Scheduler,
 	listPkgs func() ([]string, error),
 	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
-	supportedImports []string,
+	supportedDirectImports []string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// Check the bundled methods with the imports configured for this server.
@@ -132,19 +132,8 @@ func New(
 		lookupPkgDoc:     lookupPkgDoc,
 		builtinMethods:   builtinMethods,
 
-		supportedImports: slices.Clone(supportedImports),
+		supportedDirectImports: slices.Clone(supportedDirectImports),
 	}
-}
-
-// listImportPackages returns package paths available for direct source imports.
-func (s *Server) listImportPackages() ([]string, error) {
-	paths, err := s.listPkgs()
-	if err != nil || s.supportedImports == nil {
-		return paths, err
-	}
-	return slices.DeleteFunc(slices.Clone(paths), func(path string) bool {
-		return !slices.Contains(s.supportedImports, path)
-	}), nil
 }
 
 // Close rejects new messages, cancels queued requests, and stops diagnostics.

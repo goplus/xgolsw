@@ -102,9 +102,9 @@ func (s *Server) diagnosticsAt(proj *xgo.Project) (*diagnosticResult, error) {
 // collectDiagnostics combines source, type checking, analyzer, and framework diagnostics.
 func (s *Server) collectDiagnostics(proj *xgo.Project) (*diagnosticResult, error) {
 	// Finish compiler AST rewrites before inspecting syntax in unchecked push snapshots.
-	proj.TypeInfo()
+	info, _ := proj.TypeInfo()
 	result := newDiagnosticResult()
-	if _, err := s.collectPackageSourceDiagnostics(proj, &result); err != nil {
+	if _, err := s.collectPackageSourceDiagnostics(proj, info, &result); err != nil {
 		return nil, err
 	}
 	s.collectTypeDiagnostics(proj, &result)
@@ -126,7 +126,7 @@ func (s *Server) collectDiagnostics(proj *xgo.Project) (*diagnosticResult, error
 
 // collectPackageSourceDiagnostics checks direct imports and collects parse
 // errors, including errors from files without an AST.
-func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, result *diagnosticResult) (*ast.Package, error) {
+func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, info *types.Info, result *diagnosticResult) (*ast.Package, error) {
 	astPkg, err := proj.ASTPackage()
 	if astPkg == nil {
 		return nil, err
@@ -134,8 +134,8 @@ func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, result *diag
 	for filename := range proj.Files() {
 		if proj.IsSourceFile(filename) {
 			astFile := s.collectSyntaxDiagnostics(proj, filename, result)
-			if astFile != nil && s.supportedImports != nil {
-				s.collectUnsupportedImportDiagnostics(proj, filename, astFile, result)
+			if astFile != nil && s.supportedDirectImports != nil {
+				s.collectUnsupportedImportDiagnostics(proj, info, filename, astFile, result)
 			}
 		}
 	}
@@ -143,17 +143,28 @@ func (s *Server) collectPackageSourceDiagnostics(proj *xgo.Project, result *diag
 }
 
 // collectUnsupportedImportDiagnostics checks imports written in this source file.
-func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, filename string, file *ast.File, result *diagnosticResult) {
+func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, info *types.Info, filename string, file *ast.File, result *diagnosticResult) {
 	uri := s.toDocumentURI(filename)
 	for _, spec := range file.Imports {
-		path, err := strconv.Unquote(spec.Path.Value)
-		if err != nil || slices.Contains(s.supportedImports, path) {
+		sourcePath, err := strconv.Unquote(spec.Path.Value)
+		if err != nil || sourcePath == "" {
+			continue
+		}
+		path := sourcePath
+		if info != nil {
+			if name := importPackageName(info, spec); name != nil {
+				path = name.Imported().Path()
+			} else if failedPath := info.FailedImportPaths[spec.Pos()]; failedPath != "" {
+				path = failedPath
+			}
+		}
+		if slices.Contains(s.supportedDirectImports, path) {
 			continue
 		}
 		result.addDiagnostics(uri, Diagnostic{
 			Severity: SeverityError,
 			Range:    RangeForASTFileNode(proj, file, spec.Path),
-			Message:  fmt.Sprintf("import %q is not supported in this environment", path),
+			Message:  fmt.Sprintf("import %q is not supported in this environment", sourcePath),
 		})
 	}
 }

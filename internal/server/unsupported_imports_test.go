@@ -15,7 +15,7 @@ func TestServerImportPolicy(t *testing.T) {
 	const source = "import (\n\tblocked \"" + path + "\"\n\t\"fmt\"\n)\nfmt.Println(1)\nprintln blocked.Value\n"
 	const message = "import \"" + path + "\" is not supported in this environment"
 	s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
-	s.supportedImports = []string{"fmt"}
+	s.supportedDirectImports = []string{"fmt"}
 	packagePaths := []string{path, "fmt"}
 	s.listPkgs = func() ([]string, error) { return packagePaths, nil }
 	s.lookupPkgDoc = func(path string) (*pkgdoc.PkgDoc, error) {
@@ -55,7 +55,7 @@ func TestServerImportPolicy(t *testing.T) {
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 3, Content: []byte("import _ \"fmt\"\n")}})
 	requireNoDiagnostics(t, s)
 
-	s.supportedImports = []string{}
+	s.supportedDirectImports = []string{}
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 4, Content: []byte("import _ \"fmt\"\n")}})
 	report, err = s.diagnosticsAt(s.requestProject())
 	require.NoError(t, err)
@@ -64,11 +64,64 @@ func TestServerImportPolicy(t *testing.T) {
 
 	s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 5, Content: []byte("import \"f\n")}})
 	assert.Empty(t, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
-	s.supportedImports = nil
+	s.supportedDirectImports = nil
 	assert.ElementsMatch(t, packagePaths, completionItemLabels(completionItemsAt(t, s, "main.xgo", Position{Character: 9})))
 
 	unrestricted := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
 	requireNoDiagnostics(t, unrestricted)
+}
+
+func TestServerImportPolicyUsesCanonicalPath(t *testing.T) {
+	const path = "github.com/goplus/xgo/example"
+	const source = `import _ "xgo/example"`
+	for _, missing := range []bool{false, true} {
+		s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
+		s.supportedDirectImports = []string{path}
+		proj := s.getProj()
+		fallback := proj.Importer
+		if !missing {
+			pkg := gotypes.NewPackage(path, "example")
+			pkg.MarkComplete()
+			proj.Importer = testImporterFunc(func(requested string) (*gotypes.Package, error) {
+				if requested == path {
+					return pkg, nil
+				}
+				return fallback.Import(requested)
+			})
+		}
+		report, err := s.diagnosticsAt(s.requestProject())
+		require.NoError(t, err)
+		if missing {
+			require.Len(t, report.diagnostics["file:///main.xgo"], 1)
+			assert.Contains(t, report.diagnostics["file:///main.xgo"][0].Message, path)
+		} else {
+			assert.Empty(t, report.diagnostics["file:///main.xgo"])
+		}
+
+		s.supportedDirectImports = []string{}
+		s.ModifyFiles([]FileChange{{Path: "main.xgo", Version: 1, Content: []byte(source + "\n")}})
+		report, err = s.diagnosticsAt(s.requestProject())
+		require.NoError(t, err)
+		assert.Contains(t, report.diagnostics["file:///main.xgo"], Diagnostic{
+			Severity: SeverityError,
+			Range:    Range{Start: Position{Character: 9}, End: Position{Character: 22}},
+			Message:  `import "xgo/example" is not supported in this environment`,
+		})
+	}
+}
+
+func TestServerImportPolicySkipsEmptyImportPath(t *testing.T) {
+	files := map[string][]byte{"main.xgo": []byte(`import _ ""`)}
+	unrestricted := newImportTestServer(t, files)
+	baseline, err := unrestricted.diagnosticsAt(unrestricted.requestProject())
+	require.NoError(t, err)
+	require.NotEmpty(t, baseline.diagnostics["file:///main.xgo"])
+
+	s := newImportTestServer(t, files)
+	s.supportedDirectImports = []string{}
+	report, err := s.diagnosticsAt(s.requestProject())
+	require.NoError(t, err)
+	assert.Equal(t, baseline.diagnostics["file:///main.xgo"], report.diagnostics["file:///main.xgo"])
 }
 
 // A package can require a restricted path while initializing its XGo declarations.
@@ -78,7 +131,7 @@ func TestServerImportPolicyPreserveDependencies(t *testing.T) {
 	s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(`import allowed "example.com/allowed"
 println allowed.Name
 `)})
-	s.supportedImports = []string{allowedPath}
+	s.supportedDirectImports = []string{allowedPath}
 	proj := s.getProj()
 	base := proj.Importer
 	dependency, err := base.Import(blockedPath)

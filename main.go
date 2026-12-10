@@ -78,7 +78,7 @@ func NewXGoLanguageServer(this js.Value, args []js.Value) any {
 	if err != nil {
 		return fmt.Errorf("NewXGoLanguageServer: %w", err)
 	}
-	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc, options.supportedImports)
+	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc, options.supportedDirectImports)
 	return s.jsValue()
 }
 
@@ -168,8 +168,8 @@ func (s *XGoLanguageServer) Dispose() {
 
 // serverOptions holds the WASM instance settings for the project and server.
 type serverOptions struct {
-	project          config.Options
-	supportedImports []string
+	project                config.Options
+	supportedDirectImports []string
 }
 
 // parseServerOptions validates the optional JavaScript instance configuration.
@@ -194,17 +194,17 @@ func parseServerOptions(value js.Value) (serverOptions, error) {
 			return options, fmt.Errorf("invalid package data: %w", err)
 		}
 	}
-	if imports := value.Get("supportedImports"); !imports.IsUndefined() {
+	if imports := value.Get("supportedDirectImports"); !imports.IsUndefined() {
 		if !js.Global().Get("Array").Call("isArray", imports).Bool() {
-			return options, errors.New("supportedImports must be a string array")
+			return options, errors.New("supportedDirectImports must be a string array")
 		}
-		options.supportedImports = make([]string, imports.Length())
-		for i := range options.supportedImports {
+		options.supportedDirectImports = make([]string, imports.Length())
+		for i := range options.supportedDirectImports {
 			path := imports.Index(i)
 			if path.Type() != js.TypeString {
-				return options, errors.New("supportedImports must be a string array")
+				return options, errors.New("supportedDirectImports must be a string array")
 			}
-			options.supportedImports[i] = path.String()
+			options.supportedDirectImports[i] = path.String()
 		}
 	}
 	return options, nil

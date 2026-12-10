@@ -81,17 +81,18 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 			enumInfo:     enums,
 			lookupPkgDoc: s.lookupPkgDoc,
 		},
-		itemSet:        newCompletionItemSet(documentationKind),
-		listPkgs:       s.listImportPackages,
-		builtinMethods: s.builtinMethods,
-		typeInfo:       typeInfo,
-		filename:       filename,
-		astFile:        astFile,
-		astFileScope:   typeInfo.Scopes[astFile],
-		tokenFile:      xgoutil.NodeTokenFile(proj.Fset, astFile),
-		pos:            pos,
-		sourcePos:      sourcePos,
-		innermostScope: innermostScope,
+		itemSet:                newCompletionItemSet(documentationKind),
+		listPkgs:               s.listPkgs,
+		supportedDirectImports: s.supportedDirectImports,
+		builtinMethods:         s.builtinMethods,
+		typeInfo:               typeInfo,
+		filename:               filename,
+		astFile:                astFile,
+		astFileScope:           typeInfo.Scopes[astFile],
+		tokenFile:              xgoutil.NodeTokenFile(proj.Fset, astFile),
+		pos:                    pos,
+		sourcePos:              sourcePos,
+		innermostScope:         innermostScope,
 	}
 	ctx.itemSet.deferDocumentation = deferredKind != ""
 	ctx.itemSet.typeInfo = typeInfo
@@ -144,9 +145,10 @@ const (
 type completionContext struct {
 	definitionContext
 
-	itemSet        *completionItemSet
-	listPkgs       func() ([]string, error)
-	builtinMethods func() builtinMethodTable
+	itemSet                *completionItemSet
+	listPkgs               func() ([]string, error)
+	supportedDirectImports []string
+	builtinMethods         func() builtinMethodTable
 
 	typeInfo       *types.Info
 	filename       string
@@ -1095,6 +1097,9 @@ func (ctx *completionContext) collectImport() error {
 		return fmt.Errorf("failed to list packages: %w", err)
 	}
 	for _, pkgPath := range pkgs {
+		if ctx.supportedDirectImports != nil && !slices.Contains(ctx.supportedDirectImports, pkgPath) {
+			continue
+		}
 		var detail string
 		if pkgDoc, _ := ctx.lookupPkgDoc(pkgPath); pkgDoc != nil {
 			detail = pkgDoc.Doc

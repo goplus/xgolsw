@@ -50,7 +50,7 @@ func TestNew(t *testing.T) {
 		assert.Contains(t, hover.Contents.Value, `overview="var Count int"`)
 	})
 
-	t.Run("CopiesSupportedImports", func(t *testing.T) {
+	t.Run("CopiesSupportedDirectImports", func(t *testing.T) {
 		paths := []string{"fmt"}
 		files := map[string][]byte{"main.xgo": []byte(`import _ "unsafe"`)}
 		proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
