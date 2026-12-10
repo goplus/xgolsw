@@ -83,7 +83,7 @@ func New(
 	scheduler Scheduler,
 	listPkgs func() ([]string, error),
 	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
-	unsupportedImports ...string,
+	unsupportedImports []string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
 	// Check the bundled methods with the imports configured for this server.

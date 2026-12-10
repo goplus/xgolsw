@@ -437,7 +437,7 @@ func TestXGoLanguageServerReadFiles(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringConversion", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		content := js.Global().Get("Uint8Array").New(1)
@@ -863,7 +863,7 @@ func interceptJSONParse(t *testing.T, beforeParse func()) {
 
 func TestXGoLanguageServerDispose(t *testing.T) {
 	t.Run("CopiedCallbackRevoked", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		var calls int
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			calls++
@@ -883,7 +883,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			name = "DisposeDuringProviderError"
 		}
 		t.Run(name, func(t *testing.T) {
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			t.Cleanup(func() { value.Call("dispose") })
 			body := `throw new Error("provider failed")`
@@ -902,7 +902,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	}
 
 	t.Run("GoPanicAfterDisposal", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		callback := js.FuncOf(func(js.Value, []js.Value) any {
 			value.Call("dispose")
@@ -925,7 +925,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 	})
 
 	t.Run("DisposeDuringReplyError", func(t *testing.T) {
-		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+		s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 		value := s.jsValue()
 		t.Cleanup(func() { value.Call("dispose") })
 		callback := js.Global().Get("Function").New("dispose", `dispose(); throw new Error("reply failed")`)
@@ -960,7 +960,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 		create := func() (js.Value, weak.Pointer[XGoLanguageServer]) {
 			t.Helper()
 
-			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+			s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 			value := s.jsValue()
 			pointer := weak.Make(s)
 			value.Call("dispose")
@@ -1025,7 +1025,7 @@ func TestXGoLanguageServerDispose(t *testing.T) {
 			{name: "ResponseResult", message: response, disposeAt: 2},
 		} {
 			t.Run(tt.name, func(t *testing.T) {
-				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil)}
+				s := &XGoLanguageServer{server: server.New(xgo.NewProject(nil, nil, 0), nil, nil, nil, nil, nil, nil)}
 				value := s.jsValue()
 				t.Cleanup(func() { value.Call("dispose") })
 				reply := js.FuncOf(func(_ js.Value, _ []js.Value) any {
