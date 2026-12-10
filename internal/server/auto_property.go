@@ -222,7 +222,30 @@ func (r *autoPropertyResolver) operatorValue(op token.Token, operands ...gotypes
 		cb.BinaryOp(gotoken.Token(op))
 	}
 	result := cb.Get(-1)
+	if isNativeIntegerOperator(op, result.Val) {
+		// Gogen can retain a non-integer typed result for a native Go
+		// remainder, bitwise operation, or shift with an untyped operand.
+		if basic, ok := result.Type.Underlying().(*gotypes.Basic); ok && basic.Info()&(gotypes.IsInteger|gotypes.IsUntyped) == 0 {
+			return value
+		}
+	}
 	return gotypes.TypeAndValue{Type: result.Type, Value: result.CVal}
+}
+
+// isNativeIntegerOperator recognizes integer-only operators emitted as Go
+// syntax. XGo operator methods can accept and return other types.
+func isNativeIntegerOperator(op token.Token, expr goast.Expr) bool {
+	switch op {
+	case token.REM, token.AND, token.OR, token.AND_NOT, token.SHL, token.SHR:
+		_, binary := expr.(*goast.BinaryExpr)
+		return binary
+	case token.XOR:
+		switch expr.(type) {
+		case *goast.BinaryExpr, *goast.UnaryExpr:
+			return true
+		}
+	}
+	return false
 }
 
 // canEvaluateConstantShift limits builtin folding while allowing shift methods
@@ -415,6 +438,11 @@ func isGogenSourcePanic(recovered any, foldingConstants bool) bool {
 			case "github.com/goplus/gogen.matchRcast":
 				// A reverse cast method with parameters is rejected here.
 				return logged
+			case "github.com/goplus/gogen.(*CodeBuilder).UnaryOpEx":
+				// Gogen panics with a type argument error when a unary
+				// operator's inferred type does not meet its constraint.
+				_, ok := recovered.(*gotypes.ArgumentError)
+				return ok
 			case "github.com/goplus/gogen.doBinaryOp":
 				_, ok := recovered.(error)
 				return foldingConstants && ok && !runtimeError

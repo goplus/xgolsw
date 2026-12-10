@@ -84,6 +84,11 @@ func TestRepanicUnexpectedGogenError(t *testing.T) {
 		var values []int
 		_ = values[0]
 	})
+	argumentError := &gotypes.ArgumentError{Err: assert.AnError}
+	assert.PanicsWithValue(t, argumentError, func() {
+		defer func() { repanicUnexpectedGogenError(recover(), true) }()
+		panic(argumentError)
+	})
 }
 
 func TestAutoPropertyResolverMissingTypeArgument(t *testing.T) {

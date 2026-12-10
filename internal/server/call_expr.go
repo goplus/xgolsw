@@ -152,6 +152,14 @@ func (o callOverload) bindTypeArgs(info *types.Info, call *ast.CallExpr, skipArg
 	return o, ok
 }
 
+// withInstance applies an instantiated signature to the source-visible
+// parameter slots of the original call.
+func (o callOverload) withInstance(sig *gotypes.Signature) callOverload {
+	o.params = xgoutil.InstantiatedCallExprParams(o.function(), o.params, sig)
+	o.signature = sig
+	return o
+}
+
 // expandsCallResults reports whether a single written argument can supply
 // several values to this signature.
 func (o callOverload) expandsCallResults(info *types.Info, call *ast.CallExpr) bool {
@@ -216,18 +224,17 @@ func (o callOverload) matchesCallResults(info *types.Info, call *ast.CallExpr, r
 		(o.signature.Variadic() && count < paramCount-1) {
 		return false
 	}
-	for i := range count {
-		want := callExprParamType(o.signature, o.params, typeArgs+i, true)
-		if !xgoutil.CallValueTypeMatches(info, gotypes.TypeAndValue{Type: results.At(i).Type()}, want) {
-			return false
-		}
-	}
-	return true
+	return callResultTupleMatches(info, results, func(i int) gotypes.Type {
+		return callExprParamType(o.signature, o.params, typeArgs+i, true)
+	})
 }
 
 // matchesArgumentResult checks a replacement against the inferred call or its
 // expected argument type when inference is unavailable.
 func (o callOverload) matchesArgumentResult(info *types.Info, call *ast.CallExpr, arg ast.Expr, result, want gotypes.Type) bool {
+	if _, unresolved := result.(*unresolvedCallResult); unresolved {
+		return callResultValueMatches(info, result, want, nil)
+	}
 	if sig := o.signature; sig != nil {
 		var inferer xgoutil.CallExprSignatureInferer
 		if instance, checked := inferer.Infer(info, call, o.function(), sig, o.params, arg, result); checked {
@@ -235,6 +242,31 @@ func (o callOverload) matchesArgumentResult(info *types.Info, call *ast.CallExpr
 		}
 	}
 	return xgoutil.CallValueTypeMatches(info, gotypes.TypeAndValue{Type: result}, want)
+}
+
+// pendingArgumentType uses independently typed operands before a pending
+// argument. Later operands can still be affected by the edited result.
+func (o callOverload) pendingArgumentType(info *types.Info, inferer *xgoutil.CallExprSignatureInferer, call *ast.CallExpr, arg ast.Expr, want gotypes.Type) gotypes.Type {
+	sig := o.signature
+	if sig == nil || sig.TypeParams().Len() == 0 {
+		return want
+	}
+	args, _ := xgoutil.CallExprArgsForSignature(info, call, sig, o.params)
+	index := xgoutil.SourceExprIndex(args, arg)
+	if index < 0 || slices.ContainsFunc(args[:index], func(operand ast.Expr) bool {
+		return !hasIndependentCallOperandType(info, operand)
+	}) {
+		return want
+	}
+	inferred, mayChange := inferer.InferPartial(info, call, o.function(), sig, o.params, arg, nil)
+	if inferred != nil && !mayChange {
+		for param := range o.withInstance(inferred).args(info, call) {
+			if param.Arg == arg {
+				return param.ExpectedType
+			}
+		}
+	}
+	return want
 }
 
 // callExprOverloads returns the resolved candidates of a reconstructed
@@ -257,15 +289,19 @@ func callExprOverloads(typeInfo *types.Info, callExpr *ast.CallExpr) []callOverl
 // parameters and the expected type of the edited argument. A nil edited
 // expression checks every argument. Each candidate resolves the argument position.
 func (o callOverload) matchArgs(typeInfo *types.Info, call *ast.CallExpr, edited ast.Expr) (callOverload, gotypes.Type, bool) {
+	return o.matchSourceArgs(typeInfo, call, edited, false, nil)
+}
+
+// matchSourceArgs also checks the minimum arity when the written argument list
+// is complete. Argument completion and signature help allow missing operands.
+// A custom matcher uses the parameter types already bound by the caller.
+func (o callOverload) matchSourceArgs(typeInfo *types.Info, call *ast.CallExpr, edited ast.Expr, complete bool,
+	matchValue func(*types.Info, xgoutil.ResolvedCallExprArg) bool,
+) (callOverload, gotypes.Type, bool) {
 	args, ellipsis := xgoutil.CallExprArgsForSignature(typeInfo, call, o.signature, o.params)
-	if ellipsis {
-		count := len(args)
-		if len(call.Kwargs) > 0 {
-			count++ // Keyword arguments share one parameter slot.
-		}
-		if !o.signature.Variadic() || count != o.params.Len() {
-			return o, nil, false
-		}
+	count := callArgumentSlots(call, args)
+	if ellipsis && (!o.signature.Variadic() || count != o.params.Len()) {
+		return o, nil, false
 	}
 	skipArgIndex := -1
 	if edited != nil {
@@ -281,9 +317,23 @@ func (o callOverload) matchArgs(typeInfo *types.Info, call *ast.CallExpr, edited
 			return o, nil, o.matchesCallResults(typeInfo, call, results)
 		}
 	}
-	bound, ok := o.bindTypeArgs(typeInfo, call, skipArgIndex)
-	if !ok {
+	if !o.signature.Variadic() && count > o.params.Len() {
 		return o, nil, false
+	}
+	bound := o
+	if matchValue == nil {
+		var ok bool
+		bound, ok = o.bindTypeArgs(typeInfo, call, skipArgIndex)
+		if !ok {
+			return o, nil, false
+		}
+		matchValue = callArgumentMatches
+	}
+	if complete {
+		typeArgs := xgoutil.NormalizedCallExprTypeArgCount(bound.function(), bound.params)
+		if count < xgoutil.RequiredParamCount(typeInfo, bound.signature, bound.params, typeArgs) {
+			return bound, nil, false
+		}
 	}
 
 	argCount := 0
@@ -297,11 +347,25 @@ func (o callOverload) matchArgs(typeInfo *types.Info, call *ast.CallExpr, edited
 		if arg.IsTypeArg() {
 			continue
 		}
-		if !callValueArgMatchesType(typeInfo, arg.Arg, arg.ExpectedType, arg.KwargTarget) {
+		if !matchValue(typeInfo, arg) {
 			return bound, nil, false
 		}
 	}
 	return bound, expectedType, argCount == len(args)+len(call.Kwargs)
+}
+
+// callArgumentMatches checks a value against its resolved parameter.
+func callArgumentMatches(info *types.Info, arg xgoutil.ResolvedCallExprArg) bool {
+	return callValueArgMatchesType(info, arg.Arg, arg.ExpectedType, arg.KwargTarget)
+}
+
+// callArgumentSlots counts the lowered operands after any tuple literal
+// expansion. All keyword arguments share one slot.
+func callArgumentSlots(call *ast.CallExpr, args []ast.Expr) int {
+	if len(call.Kwargs) != 0 {
+		return len(args) + 1
+	}
+	return len(args)
 }
 
 // matchArgumentType resolves the edited argument for result filtering.
@@ -342,6 +406,48 @@ func callValueArgMatchesType(typeInfo *types.Info, arg ast.Expr, want gotypes.Ty
 		return false
 	}
 	switch arg := arg.(type) {
+	case *ast.CompositeLit:
+		if arg.Type != nil {
+			typ := typeInfo.TypeOf(arg.Type)
+			if !xgoutil.IsValidType(typ) {
+				typ = typeInfo.TypeOf(arg)
+			}
+			if xgoutil.IsValidType(typ) {
+				value := gotypes.TypeAndValue{Type: xgoutil.CallCompositeLiteralType(typ, want)}
+				return xgoutil.CallValueTypeMatches(typeInfo, value, want)
+			}
+		} else {
+			container := want.Underlying()
+			if ptr, ok := want.(*gotypes.Pointer); ok {
+				if structure, ok := ptr.Elem().Underlying().(*gotypes.Struct); ok {
+					container = structure
+				}
+			}
+			switch container.(type) {
+			case *gotypes.Struct, *gotypes.Map:
+				var recordedStruct bool
+				if actual := xgoutil.DerefType(typeInfo.TypeOf(arg)); xgoutil.IsValidType(actual) {
+					_, recordedStruct = actual.Underlying().(*gotypes.Struct)
+				}
+				for i, element := range arg.Elts {
+					keyType, valueType := compositeElementTypes(container, i, element)
+					if pair, ok := element.(*ast.KeyValueExpr); ok {
+						// A recorded struct field name does not describe the
+						// value it would have as a map key.
+						if keyType != nil && !recordedStruct && !callValueArgMatchesType(typeInfo, pair.Key, keyType, nil) {
+							return false
+						}
+						element = pair.Value
+					} else if keyType != nil {
+						return false
+					}
+					if !callValueArgMatchesType(typeInfo, element, valueType, nil) {
+						return false
+					}
+				}
+				return true
+			}
+		}
 	case *ast.SliceLit:
 		if slice, ok := want.Underlying().(*gotypes.Slice); ok {
 			// XGo rebuilds the literal with the candidate's slice type.

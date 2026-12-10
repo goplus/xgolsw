@@ -1495,6 +1495,44 @@ func TestResolveCallableSignatureForCall(t *testing.T) {
 	}
 }
 
+func TestResolveCandidateCallSignature(t *testing.T) {
+	pkg := gotypes.NewPackage("example.com/framework", "framework")
+	markAsXGoPackage(pkg)
+	owner := gotypes.NewTypeName(token.NoPos, pkg, "Item", nil)
+	named := gotypes.NewNamed(owner, gotypes.NewStruct(nil, nil), nil)
+	pkg.Scope().Insert(owner)
+	receiver := gotypes.NewParam(token.NoPos, pkg, "item", named)
+	value := gotypes.NewParam(token.NoPos, pkg, "value", gotypes.Typ[gotypes.Int])
+	template := newTestFunc(pkg, "XGot_Item_Read", false, receiver, value)
+	wrapper := gogen.NewTemplateRecvMethod(named, token.NoPos, pkg, "Read", template)
+	other := newTestFunc(pkg, "Other", false, receiver, value)
+	selector := &ast.SelectorExpr{X: ast.NewIdent("item"), Sel: ast.NewIdent("read")}
+	call := &ast.CallExpr{Fun: selector}
+
+	for _, tt := range []struct {
+		name, spelling string
+		source, impl   *gotypes.Func
+		wantParams     *gotypes.Tuple
+	}{
+		{name: "OwnSource", spelling: "other", source: other, impl: other, wantParams: other.Signature().Params()},
+		{name: "EncodedSpelling", spelling: "XGot_Item_Read", source: wrapper, impl: template, wantParams: template.Signature().Params()},
+		{name: "BoundSpelling", spelling: "read", source: wrapper, impl: template, wantParams: gotypes.NewTuple(value)},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			info := new(types.Info)
+			info.Uses = map[*ast.Ident]gotypes.Object{selector.Sel: template}
+			info.Overloads = map[*ast.Ident]gotypes.Object{selector.Sel: wrapper}
+			sig, params := ResolveCandidateCallSignature(info, call, tt.impl, tt.source, nil, tt.spelling)
+
+			assert.Same(t, tt.impl.Signature(), sig)
+			require.Equal(t, tt.wantParams.Len(), params.Len())
+			for i := range params.Len() {
+				assert.Same(t, tt.wantParams.At(i), params.At(i))
+			}
+		})
+	}
+}
+
 func TestMethodExpressionParams(t *testing.T) {
 	base := gotypes.NewNamed(gotypes.NewTypeName(token.NoPos, nil, "Base", nil), gotypes.NewStruct(nil, nil), nil)
 	embedded := gotypes.NewField(token.NoPos, nil, "Base", base, true)

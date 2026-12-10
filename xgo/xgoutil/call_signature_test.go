@@ -659,6 +659,199 @@ func TestCallExprSignatureInfererInfer(t *testing.T) {
 		require.NotNil(t, got)
 		assert.Same(t, intType, got.Results().At(0).Type())
 	})
+
+	for _, tt := range []struct {
+		name, source string
+		pointerParam bool
+		lowered      bool
+		edited       bool
+	}{
+		{name: "CompositeLiteralAddress", source: "use(Config{}, 1)", pointerParam: true},
+		{name: "CompositeLiteralValue", source: "use(Config{}, 1)", lowered: true},
+		{name: "ExplicitCompositeTypeArgument", source: "use[Config](Config{}, 1)", pointerParam: true},
+		{name: "EditedCompositeLiteral", source: "use(Config{}, 1)", pointerParam: true, edited: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, err := parser.ParseExpr(tt.source)
+			require.NoError(t, err)
+			call, ok := expr.(*ast.CallExpr)
+			require.True(t, ok)
+			info := newTestTypeInfo(nil, nil)
+			config := gotypes.NewNamed(gotypes.NewTypeName(token.NoPos, nil, "Config", nil), gotypes.NewStruct(nil, nil), nil)
+			result := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "R", nil), anyType())
+			typeParams := []*gotypes.TypeParam{result}
+			var first gotypes.Type = config
+			if indexed, ok := call.Fun.(*ast.IndexExpr); ok {
+				name, ok := indexed.Index.(*ast.Ident)
+				require.True(t, ok)
+				info.Uses[name] = config.Obj()
+				param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "C", nil), anyType())
+				typeParams = []*gotypes.TypeParam{param, result}
+				first = param
+			}
+			if tt.pointerParam {
+				first = gotypes.NewPointer(first)
+			}
+			sig := gotypes.NewSignatureType(nil, nil, typeParams, gotypes.NewTuple(
+				gotypes.NewParam(token.NoPos, nil, "first", first),
+				gotypes.NewParam(token.NoPos, nil, "second", result),
+			), gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", result)), false)
+			var recorded gotypes.Type = config
+			if tt.lowered {
+				recorded = gotypes.NewPointer(config)
+			}
+			info.Types[call.Args[0]] = gotypes.TypeAndValue{Type: recorded}
+			info.Types[call.Args[1]] = gotypes.TypeAndValue{Type: intType}
+			var edited ast.Expr
+			if tt.edited {
+				edited = call.Args[0]
+			}
+
+			var inferer CallExprSignatureInferer
+			got, checked := inferer.Infer(info, call, nil, sig, sig.Params(), edited, config)
+			require.True(t, checked)
+			if tt.edited {
+				assert.Nil(t, got)
+			} else {
+				require.NotNil(t, got)
+				assert.Same(t, intType, got.Results().At(0).Type())
+			}
+		})
+	}
+}
+
+func TestCallExprSignatureInfererInferPartial(t *testing.T) {
+	intType := gotypes.Typ[gotypes.Int]
+	stringType := gotypes.Typ[gotypes.String]
+	for _, tt := range []struct {
+		name, source string
+		untyped      bool
+		template     bool
+		pointer      bool
+		unknownRecv  bool
+		xgox         bool
+		indexed      bool
+		written      bool
+		variadic     bool
+		keyword      bool
+		want         bool
+		fixedFirst   bool
+		fixedSecond  bool
+		editArg      int
+		mayChange    bool
+	}{
+		{name: "TypedOperand", source: "use(first)", want: true},
+		{name: "UntypedOperand", source: "use(first, missing)", untyped: true},
+		{name: "EarlierMissingOperand", source: "use(missing, first)", want: true, mayChange: true},
+		{name: "EarlierFixedOperand", source: "use(missing, first)", fixedFirst: true, want: true},
+		{name: "LaterFixedOperand", source: "use(missing, first)", fixedSecond: true},
+		{name: "EditedLastOperand", source: "use(first, first)", editArg: 2, want: true},
+		{name: "EditedFirstOperand", source: "use(first, first)", editArg: 1},
+		{name: "TemplateReceiver", source: "client.use(missing)", template: true, want: true},
+		{name: "TemplateReceiverAddress", source: "client.use(missing)", template: true, pointer: true, want: true},
+		{name: "UnknownReceiver", source: "client.use(first)", template: true, unknownRecv: true},
+		{name: "XGoxTypeArgument", source: "use(string, first, missing)", xgox: true, written: true, want: true},
+		{name: "UnknownXGoxTypeArgument", source: "use(missing, first, missing)", xgox: true},
+		{name: "VariadicTail", source: "use(first, missing, first)", variadic: true, want: true},
+		{name: "UntypedVariadicOperand", source: "use(missing, first)", untyped: true, fixedFirst: true, variadic: true, want: true},
+		{name: "UntypedVariadicOperandAfterMissing", source: "use(missing, first)", untyped: true, variadic: true, want: true, mayChange: true},
+		{name: "IndexedKeyword", source: "use[string](missing, count = first)", indexed: true, written: true, keyword: true, want: true},
+		{name: "UnknownIndexedKeyword", source: "use[string](first, count = missing)", indexed: true, written: true, keyword: true, want: true},
+		{name: "MissingArgumentBeforeKeyword", source: "use[string](count = first)", indexed: true, written: true, keyword: true},
+		{name: "KeywordAfterMissingOperand", source: "use(missing, count = first)", keyword: true, want: true, mayChange: true},
+		{name: "KeywordAfterFixedOperand", source: "use(missing, count = first)", keyword: true, fixedFirst: true, want: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, err := parser.ParseExpr(tt.source)
+			require.NoError(t, err)
+			call, ok := expr.(*ast.CallExpr)
+			require.True(t, ok)
+			info := newTestTypeInfo(nil, nil)
+			typ := intType
+			if tt.untyped {
+				typ = gotypes.Typ[gotypes.UntypedInt]
+			}
+			record := func(expr ast.Expr) {
+				if ident, ok := expr.(*ast.Ident); ok && ident.Name == "first" {
+					info.Types[expr] = gotypes.TypeAndValue{Type: typ}
+				}
+			}
+			for _, arg := range call.Args {
+				record(arg)
+			}
+			for _, arg := range call.Kwargs {
+				record(arg.Value)
+			}
+			if tt.template && !tt.unknownRecv {
+				selector, ok := call.Fun.(*ast.SelectorExpr)
+				require.True(t, ok)
+				info.Types[selector.X] = gotypes.TypeAndValue{Type: intType}
+			}
+			param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "T", nil), anyType())
+			typeParams := []*gotypes.TypeParam{param}
+			if tt.indexed || tt.xgox {
+				key := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "K", nil), anyType())
+				typeParams = []*gotypes.TypeParam{key, param}
+			}
+			var first, second gotypes.Type = param, param
+			if tt.fixedFirst {
+				first = stringType
+			}
+			if tt.fixedSecond {
+				second = stringType
+			}
+			switch {
+			case tt.pointer:
+				first = gotypes.NewPointer(param)
+			case tt.variadic:
+				second = gotypes.NewSlice(param)
+			case tt.keyword:
+				second = gotypes.NewMap(stringType, param)
+			}
+			sig := gotypes.NewSignatureType(nil, nil, typeParams, gotypes.NewTuple(
+				gotypes.NewParam(token.NoPos, nil, "first", first),
+				gotypes.NewParam(token.NoPos, nil, "second", second),
+			), gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", param)), tt.variadic)
+			offset, count := 0, 0
+			if tt.template {
+				offset = 1
+			}
+			if tt.xgox {
+				count = 1
+			}
+			params, ok := normalizedCallExprParams(sig, offset, tt.xgox, count)
+			require.True(t, ok)
+			var written []gotypes.Type
+			if tt.written {
+				written = []gotypes.Type{stringType}
+			}
+
+			fun := gotypes.NewFunc(token.NoPos, nil, "use", sig)
+			var inferer CallExprSignatureInferer
+			var edited ast.Expr
+			if tt.editArg != 0 {
+				edited = call.Args[tt.editArg-1]
+			}
+			got, mayChange := inferer.InferPartial(info, call, fun, sig, params, edited, written)
+			assert.Equal(t, tt.mayChange, mayChange)
+			if !tt.want {
+				assert.Nil(t, got)
+				return
+			}
+			require.NotNil(t, got)
+			require.Equal(t, 1, got.Results().Len())
+			if tt.mayChange {
+				assert.Same(t, anyType(), got.Results().At(0).Type())
+			} else {
+				assert.Same(t, intType, got.Results().At(0).Type())
+			}
+			visible := InstantiatedCallExprParams(fun, params, got)
+			require.Equal(t, params.Len(), visible.Len())
+			if tt.xgox {
+				assert.Same(t, params.At(0), visible.At(0))
+			}
+		})
+	}
 }
 
 func TestBindCallExprParamsVariadicTail(t *testing.T) {
