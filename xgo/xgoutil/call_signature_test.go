@@ -2,6 +2,7 @@ package xgoutil
 
 import (
 	goast "go/ast"
+	"go/constant"
 	goparser "go/parser"
 	gotypes "go/types"
 	"slices"
@@ -44,6 +45,30 @@ func TestCallExprFun(t *testing.T) {
 }
 
 func TestResolveCallExprSignature(t *testing.T) {
+	t.Run("BuiltinMethod", func(t *testing.T) {
+		expr, err := parser.ParseExpr("(value.repeat)(2)")
+		require.NoError(t, err)
+		call, ok := expr.(*ast.CallExpr)
+		require.True(t, ok)
+		ident := CallExprFunIdent(call)
+		require.NotNil(t, ident)
+
+		pkg := gotypes.NewPackage("strings", "strings")
+		receiver := gotypes.NewParam(token.NoPos, pkg, "s", gotypes.Typ[gotypes.String])
+		count := gotypes.NewParam(token.NoPos, pkg, "count", gotypes.Typ[gotypes.Int])
+		result := gotypes.NewParam(token.NoPos, pkg, "", gotypes.Typ[gotypes.String])
+		lowered := gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(receiver, count), gotypes.NewTuple(result), false)
+		repeat := gotypes.NewFunc(token.NoPos, pkg, "Repeat", lowered)
+		source := gotypes.NewSignatureType(nil, nil, nil, gotypes.NewTuple(count), lowered.Results(), false)
+		info := newTestTypeInfo(nil, map[*ast.Ident]gotypes.Object{ident: repeat})
+		info.BuiltinMethodSignatures = map[*ast.CallExpr]*gotypes.Signature{call: source}
+
+		fun, sig, params := ResolveCallExprSignature(info, call)
+		assert.Same(t, repeat, fun)
+		assert.Same(t, source, sig)
+		assert.Same(t, source.Params(), params)
+	})
+
 	for _, tt := range []struct{ name, source string }{
 		{"Variable", "callback(1)"},
 		{"Parenthesized", "(callback)(1)"},
@@ -483,6 +508,157 @@ func TestBindCallExprParamsKeywordInference(t *testing.T) {
 			assert.True(t, gotypes.Identical(gotypes.NewMap(stringType, want), bound.At(2).Type()))
 		})
 	}
+}
+
+func TestCallExprSignatureInfererInfer(t *testing.T) {
+	intType := gotypes.Typ[gotypes.Int]
+	stringType := gotypes.Typ[gotypes.String]
+	floatType := gotypes.Typ[gotypes.Float64]
+	for _, tt := range []struct {
+		name, source string
+		first        gotypes.Type
+		replacement  gotypes.Type
+		recorded     gotypes.Type
+		fixedFirst   bool
+		variadic     bool
+		unmapped     bool
+		lambda       bool
+		xgox         bool
+		template     bool
+		ordinary     bool
+		wantChecked  bool
+		want         gotypes.Type
+	}{
+		{name: "WrittenArguments", source: "use(first, second)", first: intType, wantChecked: true, want: intType},
+		{name: "Replacement", source: "use(first, second)", first: intType, replacement: intType, wantChecked: true, want: intType},
+		{name: "ConflictingTypes", source: "use(first, second)", first: intType, replacement: stringType, wantChecked: true},
+		{name: "UnboundTypeParameter", source: "use(first, second)", first: gotypes.Typ[gotypes.UntypedNil], replacement: gotypes.Typ[gotypes.UntypedNil], wantChecked: true},
+		{name: "IncompatibleFixedArgument", source: "use(first, second)", first: stringType, replacement: intType, fixedFirst: true, wantChecked: true},
+		{name: "UnknownArgument", source: "use(first, second)", replacement: intType},
+		{name: "MissingArgument", source: "use(first)"},
+		{name: "UnmappedReplacement", source: "use(first, second)", replacement: intType, unmapped: true},
+		{name: "ExplicitTypeArgument", source: "use[int](first, second)", first: intType, wantChecked: true, want: intType},
+		{name: "TooManyTypeArguments", source: "use[int, string](first, second)", wantChecked: true},
+		{name: "UnknownTypeArgument", source: "use[Missing](first, second)", first: intType},
+		{name: "MissingXGoxTypeArgument", source: "use()", xgox: true},
+		{name: "UnknownTemplateReceiver", source: "client.use(first)", first: intType, template: true},
+		{name: "RecordedInstantiation", source: "use(first, second)", first: intType, recorded: stringType, wantChecked: true, want: intType},
+		{name: "ExplicitInstantiation", source: "use[int](first, second)", first: intType, recorded: intType},
+		{name: "OrdinarySignature", source: "use(first, second)", first: intType, recorded: intType, ordinary: true},
+		{name: "LambdaArgument", source: "use(first, value => value)", first: intType, lambda: true, wantChecked: true, want: intType},
+		{name: "LambdaConstant", source: "use(first, value => 1)", first: floatType, lambda: true, wantChecked: true, want: floatType},
+		{name: "IncompatibleLambdaConstant", source: "use(first, value => 1)", first: stringType, lambda: true, wantChecked: true},
+		{name: "LambdaArityMismatch", source: "use(first, () => 1)", first: intType, lambda: true, wantChecked: true},
+		{name: "UnsupportedKeyword", source: "use(first, value = second)", first: intType},
+		{name: "VariadicEllipsis", source: "use(first, second...)", first: intType, replacement: gotypes.NewSlice(intType), variadic: true, wantChecked: true, want: intType},
+		{name: "VariadicExpansion", source: "use(first, second, 3)", first: intType, variadic: true, wantChecked: true, want: intType},
+		{name: "NonVariadicEllipsis", source: "use(first, second...)", wantChecked: true},
+		{name: "MissingFixedArgument", source: "use()", variadic: true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			expr, err := parser.ParseExpr(tt.source)
+			require.NoError(t, err)
+			call, ok := expr.(*ast.CallExpr)
+			require.True(t, ok)
+			info := newTestTypeInfo(nil, nil)
+			if len(call.Args) > 0 && tt.first != nil {
+				info.Types[call.Args[0]] = gotypes.TypeAndValue{Type: tt.first}
+			}
+			if len(call.Args) > 0 {
+				for _, arg := range call.Args[1:] {
+					info.Types[arg] = gotypes.TypeAndValue{Type: intType}
+				}
+			}
+			if indexed, ok := call.Fun.(*ast.IndexExpr); ok {
+				ident, ok := indexed.Index.(*ast.Ident)
+				require.True(t, ok)
+				info.Uses[ident] = gotypes.Universe.Lookup(ident.Name)
+			}
+			var target ast.Expr
+			if tt.unmapped {
+				target = ast.NewIdent("other")
+			} else if tt.replacement != nil {
+				target = call.Args[1]
+			}
+			param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "T", nil), gotypes.Universe.Lookup("any").Type())
+			var first, second gotypes.Type = param, param
+			if tt.fixedFirst {
+				first = intType
+			}
+			if tt.variadic {
+				second = gotypes.NewSlice(param)
+			}
+			if tt.lambda {
+				operand := gotypes.NewTuple(gotypes.NewParam(token.NoPos, nil, "", param))
+				second = gotypes.NewSignatureType(nil, nil, nil, operand, operand, false)
+				arrow, ok := call.Args[1].(*ast.ArrowExpr)
+				require.True(t, ok)
+				if literal, ok := arrow.Rhs[0].(*ast.BasicLit); ok {
+					info.Types[literal] = gotypes.TypeAndValue{Type: gotypes.Typ[gotypes.UntypedInt], Value: constant.MakeInt64(1)}
+				}
+			}
+			sig := gotypes.NewSignatureType(nil, nil, []*gotypes.TypeParam{param}, gotypes.NewTuple(
+				gotypes.NewParam(token.NoPos, nil, "first", first),
+				gotypes.NewParam(token.NoPos, nil, "second", second),
+			), gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", param)), tt.variadic)
+
+			fun := gotypes.NewFunc(token.NoPos, nil, "use", sig)
+			if tt.recorded != nil {
+				typ, err := gotypes.Instantiate(nil, sig, []gotypes.Type{tt.recorded}, true)
+				require.NoError(t, err)
+				instance, ok := typ.(*gotypes.Signature)
+				require.True(t, ok)
+				sig = instance
+			}
+			params := sig.Params()
+			if tt.xgox || tt.template {
+				offset, count := 0, 1
+				if tt.template {
+					offset, count = 1, 0
+				}
+				var ok bool
+				params, ok = normalizedCallExprParams(sig, offset, tt.xgox, count)
+				require.True(t, ok)
+			}
+			if tt.ordinary {
+				fun = nil
+			}
+			var inferer CallExprSignatureInferer
+			got, checked := inferer.Infer(info, call, fun, sig, params, target, tt.replacement)
+			assert.Equal(t, tt.wantChecked, checked)
+			if tt.want == nil {
+				assert.Nil(t, got)
+			} else {
+				require.NotNil(t, got)
+				assert.Equal(t, tt.want, got.Results().At(0).Type())
+			}
+		})
+	}
+
+	t.Run("KeywordReplacement", func(t *testing.T) {
+		expr, err := parser.ParseExpr("use(first, count = second)")
+		require.NoError(t, err)
+		call, ok := expr.(*ast.CallExpr)
+		require.True(t, ok)
+		info := newTestTypeInfo(nil, nil)
+		info.Types[call.Args[0]] = gotypes.TypeAndValue{Type: gotypes.Typ[gotypes.UntypedInt]}
+		param := gotypes.NewTypeParam(gotypes.NewTypeName(token.NoPos, nil, "T", nil), anyType())
+		sig := gotypes.NewSignatureType(nil, nil, []*gotypes.TypeParam{param}, gotypes.NewTuple(
+			gotypes.NewParam(token.NoPos, nil, "first", param),
+			gotypes.NewParam(token.NoPos, nil, "options", gotypes.NewMap(stringType, param)),
+		), gotypes.NewTuple(gotypes.NewVar(token.NoPos, nil, "", param)), false)
+
+		var inferer CallExprSignatureInferer
+		got, checked := inferer.Infer(info, call, nil, sig, sig.Params(), call.Kwargs[0].Value, floatType)
+		require.True(t, checked)
+		require.NotNil(t, got)
+		assert.Same(t, floatType, got.Results().At(0).Type())
+
+		got, checked = inferer.Infer(info, call, nil, sig, sig.Params(), call.Kwargs[0].Value, intType)
+		require.True(t, checked)
+		require.NotNil(t, got)
+		assert.Same(t, intType, got.Results().At(0).Type())
+	})
 }
 
 func TestBindCallExprParamsVariadicTail(t *testing.T) {

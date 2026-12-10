@@ -16,6 +16,45 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
+func TestReadBuiltinMethodSource(t *testing.T) {
+	const filename = "builtin_methods.xgo"
+	const source = "package builtin\nfunc Len(s string) int { return s.len() }\n"
+	for _, tt := range []struct {
+		name    string
+		archive []byte
+		wantErr error
+	}{
+		{name: "Valid", archive: newPkgDataZip(t, map[string]string{filename: source})},
+		{name: "MissingEntry", archive: newPkgDataZip(t, map[string]string{"fmt.pkgdoc": "{}"}), wantErr: fs.ErrNotExist},
+		{name: "InvalidArchive", archive: []byte("invalid"), wantErr: zip.ErrFormat},
+		{name: "UnreadableEntry", archive: unsupportedCompressionZip(t, filename), wantErr: zip.ErrAlgorithm},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := readBuiltinMethodSource(tt.archive)
+			if tt.wantErr != nil {
+				assert.ErrorIs(t, err, tt.wantErr)
+				assert.Empty(t, got)
+				return
+			}
+			require.NoError(t, err)
+			assert.Equal(t, source, got)
+		})
+	}
+
+	t.Run("EmptyArchive", func(t *testing.T) {
+		source, err := readBuiltinMethodSource(newPkgDataZip(t, nil))
+		require.NoError(t, err)
+		assert.Empty(t, source)
+	})
+
+	t.Run("EmptyEntry", func(t *testing.T) {
+		archive := newPkgDataZip(t, map[string]string{filename: ""})
+		source, err := readBuiltinMethodSource(archive)
+		assert.ErrorContains(t, err, "empty builtin method source")
+		assert.Empty(t, source)
+	})
+}
+
 func TestDataListPkgs(t *testing.T) {
 	for _, tt := range []struct {
 		name     string

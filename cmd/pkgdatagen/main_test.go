@@ -33,6 +33,10 @@ func TestPkgDataGen(t *testing.T) {
 			pkgPaths: []string{"builtin", "errors"}, outputFile: "selected.zip",
 		},
 		{
+			name: "BuiltinMethods", args: []string{"-no-defaults", "github.com/goplus/xgo/builtin"},
+			outputFile: "xgo-builtins.zip",
+		},
+		{
 			name: "DefaultsWithAdditionalPackages", args: []string{"builtin", "math/rand/v2", "math/rand/v2"},
 			pkgPaths: append(slices.Clone(defaultPkgPaths), "math/rand/v2"), outputFile: "defaults.zip",
 		},
@@ -68,6 +72,14 @@ func TestPkgDataGen(t *testing.T) {
 				}
 				want = append(want, pkgPath+".pkgdoc")
 			}
+			if slices.Contains(tt.args, "github.com/goplus/xgo/builtin") {
+				want = append(want, "builtin_methods.xgo")
+				source := string(readGeneratedFile(t, zr, "builtin_methods.xgo"))
+				assertBuiltinMethodCoverage(t, source)
+				assert.Contains(t, source, "return s.toUpper()")
+				assert.Contains(t, source, "return r._Enum()")
+				assert.Contains(t, source, "ToUpper returns s with all Unicode letters")
+			}
 			assert.ElementsMatch(t, want, names)
 		})
 	}
@@ -79,6 +91,10 @@ func TestPkgDataGen(t *testing.T) {
 		message  string
 	}{
 		{name: "MissingPackage", args: []string{"-no-defaults", "./missing"}, exitCode: 1, message: "failed to generate package data: failed to load package"},
+		{
+			name: "MissingXGoModule", args: []string{"-no-defaults", "github.com/goplus/xgo/builtin"},
+			exitCode: 1, message: "failed to locate XGo builtin documentation",
+		},
 		{name: "InvalidFlag", args: []string{"-unknown"}, exitCode: 2, message: "flag provided but not defined: -unknown"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

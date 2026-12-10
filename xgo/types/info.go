@@ -69,6 +69,11 @@ type Info struct {
 	// records, including the callable's operand mode.
 	ImplicitCallTypes map[ast.Expr]gotypes.Type
 
+	// BuiltinMethodSignatures maps builtin method calls to their source-visible
+	// signatures. The server's expression type view populates this map. Without
+	// an entry, call resolution uses the compiler's type information.
+	BuiltinMethodSignatures map[*ast.CallExpr]*gotypes.Signature
+
 	// callInference retains the instantiation context for this snapshot.
 	callInference func() *gogen.Package
 }

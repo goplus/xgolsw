@@ -251,11 +251,43 @@ func (ctx *completionContext) writtenOperandValue(resolver *autoPropertyResolver
 	return gotypes.TypeAndValue{}
 }
 
+// binaryCallResultType returns a function that maps the edited operand's
+// proposed type to the binary expression's result type. It returns nil if
+// the expression or its other operand cannot be checked. An invalid operation
+// maps to an invalid type.
+func (ctx *completionContext) binaryCallResultType(expr *ast.BinaryExpr, operand ast.Expr) func(gotypes.Type) gotypes.Type {
+	other := expr.X
+	left := operand == expr.X
+	if left {
+		other = expr.Y
+	} else if operand != expr.Y {
+		return nil
+	}
+	resolver := autoPropertyResolver{proj: ctx.proj}
+	written := ctx.writtenValue(&resolver, other)
+	if !isWrittenValueOperand(written) || ctx.typeInfo.Builtins == nil {
+		return nil
+	}
+	return func(typ gotypes.Type) gotypes.Type {
+		value := gotypes.TypeAndValue{Type: typ}
+		if left {
+			return resolver.operatorValue(expr.Op, value, written).Type
+		}
+		return resolver.operatorValue(expr.Op, written, value).Type
+	}
+}
+
 // writtenConversionValue recovers a conversion with written arguments. XGo decides
 // whether the call uses a cast protocol. Go checks native casts and computes
 // their exact constant values.
 func (ctx *completionContext) writtenConversionValue(resolver *autoPropertyResolver, call *ast.CallExpr) gotypes.TypeAndValue {
-	typ := ctx.resolveTypeArgument(call.Fun, false)
+	return ctx.writtenConversionTo(resolver, call, ctx.resolveTypeArgument(call.Fun, false), nil)
+}
+
+// writtenConversionTo checks a conversion to a known or proposed target type.
+// A non-nil acceptNative can reject a native conversion by its result type
+// before Go checks the operand.
+func (ctx *completionContext) writtenConversionTo(resolver *autoPropertyResolver, call *ast.CallExpr, typ gotypes.Type, acceptNative func(gotypes.Type) bool) gotypes.TypeAndValue {
 	if !xgoutil.IsValidType(typ) {
 		return gotypes.TypeAndValue{}
 	}
@@ -310,6 +342,9 @@ func (ctx *completionContext) writtenConversionValue(resolver *autoPropertyResol
 	}
 	if len(operands) != 1 || ellipsis {
 		return gotypes.TypeAndValue{Type: gotypes.Typ[gotypes.Invalid]}
+	}
+	if acceptNative != nil && !acceptNative(typ) {
+		return gotypes.TypeAndValue{}
 	}
 	pkg := gotypes.NewPackage(ctx.typeInfo.Pkg.Path(), ctx.typeInfo.Pkg.Name())
 	arg := bindWrittenValue(pkg, operand)

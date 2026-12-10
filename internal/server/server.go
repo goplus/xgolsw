@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log"
 	"maps"
 	"net/url"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	"github.com/goplus/xgo/ast"
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgolsw/internal/analysis"
+	"github.com/goplus/xgolsw/internal/pkgdata"
 	"github.com/goplus/xgolsw/jsonrpc2"
 	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/goplus/xgolsw/xgo"
@@ -53,7 +55,7 @@ type Server struct {
 	cancelCauseFuncs   sync.Map      // Map of request IDs to cancel functions (with cause).
 	listPkgs           func() ([]string, error)
 	lookupPkgDoc       func(string) (*pkgdoc.PkgDoc, error)
-	unsupportedImports []string
+	builtinMethods     func() builtinMethodTable
 	scheduler          Scheduler
 	initMu             sync.Mutex
 	clientCapabilities ClientCapabilities
@@ -68,6 +70,8 @@ type Server struct {
 	analysisRevision   uint64
 	pendingDiagnostics map[DocumentURI]*diagnosticRequest
 	diagnosticsRunning bool
+
+	unsupportedImports []string
 }
 
 // New creates a server from a configured project and package data providers.
@@ -82,10 +86,28 @@ func New(
 	unsupportedImports ...string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
+	// Check the bundled methods with the imports configured for this server.
+	builtinMethods := sync.OnceValue(func() builtinMethodTable {
+		source, err := pkgdata.BuiltinMethodSource()
+		if err != nil {
+			log.Printf("load XGo builtin methods: %v", err)
+			return nil
+		}
+		if source == "" {
+			return nil
+		}
+		methods, err := loadBuiltinMethods(proj, source)
+		if err != nil {
+			log.Printf("load XGo builtin methods: %v", err)
+		}
+		return methods
+	})
 	proj.RegisterSourceCacheBuilder(enumInfoCacheKind{}, buildEnumInfoCache)
 	proj.RegisterSourceCacheBuilder(sourceInfoCacheKind{}, buildSourceInfoCache)
 	proj.RegisterSourceCacheBuilder(methodInfoCacheKind{}, buildMethodInfoCache)
-	proj.RegisterSourceCacheBuilder(expressionTypesCacheKind{}, buildExpressionTypesCache)
+	proj.RegisterSourceCacheBuilder(expressionTypesCacheKind{}, func(proj *xgo.Project) (any, error) {
+		return buildExpressionTypesCache(proj, builtinMethods)
+	})
 	// Keep imported method results across rebuilds of the source cache.
 	var importedMethodResults sync.Map
 	proj.RegisterSourceCacheBuilder(classAutoPropertyCacheKind{}, func(*xgo.Project) (any, error) {
@@ -99,16 +121,18 @@ func New(
 	proj.RegisterFileCacheBuilder(notRecommendedFileCacheKind{}, buildNotRecommendedFileCache)
 	proj.RegisterFileCacheBuilder(documentCacheKind{}, buildDocumentCache)
 	return &Server{
-		ctx:                ctx,
-		cancel:             cancel,
-		workspaceRootURI:   "file:///",
-		workspaceRootFS:    proj,
-		replier:            replier,
-		analyzers:          initAnalyzers(true),
-		fileMapGetter:      fileMapGetter,
-		scheduler:          scheduler,
-		listPkgs:           listPkgs,
-		lookupPkgDoc:       lookupPkgDoc,
+		ctx:              ctx,
+		cancel:           cancel,
+		workspaceRootURI: "file:///",
+		workspaceRootFS:  proj,
+		replier:          replier,
+		analyzers:        initAnalyzers(true),
+		fileMapGetter:    fileMapGetter,
+		scheduler:        scheduler,
+		listPkgs:         listPkgs,
+		lookupPkgDoc:     lookupPkgDoc,
+		builtinMethods:   builtinMethods,
+
 		unsupportedImports: slices.Clone(unsupportedImports),
 	}
 }

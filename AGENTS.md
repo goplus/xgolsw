@@ -65,12 +65,15 @@ LSP character counts. Use the existing UTF-16 conversion helpers in `internal/se
 
 # Generated data
 
-After changing dependencies in `go.mod`, regenerate `internal/pkgdata/pkgdata.zip` and
-`internal/server/testdata/spx-pkgdata.zip` by running:
+After changing dependencies in `go.mod`, run the following command to regenerate `internal/pkgdata/pkgdata.zip` and
+`internal/server/testdata/spx-pkgdata.zip`.
 
 ```sh
 go generate ./internal/pkgdata ./internal/server
 ```
+
+The embedded archive's builtin method probes come from `builtin/doc.xgo` in the selected XGo module. Its source directory
+must be available when regenerating the archive.
 
 # Testing conventions
 
