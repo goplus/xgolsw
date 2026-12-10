@@ -55,6 +55,7 @@ type Server struct {
 	cancelCauseFuncs   sync.Map      // Map of request IDs to cancel functions (with cause).
 	listPkgs           func() ([]string, error)
 	lookupPkgDoc       func(string) (*pkgdoc.PkgDoc, error)
+	lookupImportDoc    importDocLookup
 	builtinMethods     func() builtinMethodTable
 	scheduler          Scheduler
 	initMu             sync.Mutex
@@ -74,14 +75,13 @@ type Server struct {
 	supportedDirectImports []string
 }
 
-// New creates a server from a configured project and package data providers.
+// New creates a server from a configured project and its package data.
 func New(
 	proj *xgo.Project,
 	replier MessageReplier,
 	fileMapGetter FileMapGetter,
 	scheduler Scheduler,
-	listPkgs func() ([]string, error),
-	lookupPkgDoc func(string) (*pkgdoc.PkgDoc, error),
+	data *pkgdata.Data,
 	supportedDirectImports []string,
 ) *Server {
 	ctx, cancel := context.WithCancelCause(context.Background())
@@ -119,7 +119,7 @@ func New(
 	proj.RegisterCacheBuilder(diagnosticCacheKind{}, buildDiagnosticCache)
 	proj.RegisterFileCacheBuilder(notRecommendedFileCacheKind{}, buildNotRecommendedFileCache)
 	proj.RegisterFileCacheBuilder(documentCacheKind{}, buildDocumentCache)
-	return &Server{
+	s := &Server{
 		ctx:              ctx,
 		cancel:           cancel,
 		workspaceRootURI: "file:///",
@@ -128,12 +128,16 @@ func New(
 		analyzers:        initAnalyzers(true),
 		fileMapGetter:    fileMapGetter,
 		scheduler:        scheduler,
-		listPkgs:         listPkgs,
-		lookupPkgDoc:     lookupPkgDoc,
 		builtinMethods:   builtinMethods,
 
 		supportedDirectImports: slices.Clone(supportedDirectImports),
 	}
+	if data != nil {
+		s.listPkgs = data.ListPkgs
+		s.lookupPkgDoc = data.GetPkgDoc
+		s.lookupImportDoc = data.ImportDocumentation
+	}
+	return s
 }
 
 // Close rejects new messages, cancels queued requests, and stops diagnostics.

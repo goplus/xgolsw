@@ -4,6 +4,7 @@ import (
 	"archive/zip"
 	"bytes"
 	"encoding/json"
+	gotypes "go/types"
 	"io"
 	"io/fs"
 	"maps"
@@ -11,9 +12,11 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
+	"golang.org/x/tools/go/gcexportdata"
 )
 
 func TestReadBuiltinMethodSource(t *testing.T) {
@@ -245,6 +248,189 @@ func TestDataGetPkgDoc(t *testing.T) {
 	}
 }
 
+func TestDataImportDocumentation(t *testing.T) {
+	const pkgPath = "example.com/versioned/v2"
+	const exportFile, docFile = pkgPath + ".pkgexport", pkgPath + ".pkgdoc"
+	export := func(name string) string {
+		t.Helper()
+		pkg := gotypes.NewPackage(pkgPath, name)
+		pkg.MarkComplete()
+		var buf bytes.Buffer
+		require.NoError(t, gcexportdata.Write(&buf, token.NewFileSet(), pkg))
+		return buf.String()
+	}
+	versioned := export("versioned")
+	overridden := export("overridden")
+	embedded := newPkgDataZip(t, map[string]string{
+		exportFile: versioned,
+		docFile:    `{"Name":"versioned","Doc":"Embedded synopsis."}`,
+	})
+	for _, tt := range []struct {
+		name     string
+		custom   map[string]string
+		wantName string
+		wantDoc  string
+	}{
+		{name: "Embedded", wantName: "versioned", wantDoc: "Embedded synopsis."},
+		{
+			name: "Custom",
+			custom: map[string]string{
+				exportFile: overridden,
+				docFile:    `{"Name":"overridden","Doc":"Custom synopsis."}`,
+			},
+			wantName: "overridden", wantDoc: "Custom synopsis.",
+		},
+		{
+			name: "StaleCustomDocumentation",
+			custom: map[string]string{
+				exportFile: overridden,
+				docFile:    `{"Path":"example.com/versioned/v2","Name":"versioned","Doc":"Old synopsis."}`,
+			},
+			wantName: "overridden",
+		},
+		{name: "ExportOverride", custom: map[string]string{exportFile: overridden}, wantName: "overridden"},
+		{
+			name:     "ExportOverrideWithMatchingName",
+			custom:   map[string]string{exportFile: versioned},
+			wantName: "versioned", wantDoc: "Embedded synopsis.",
+		},
+		{
+			name:     "DocumentationOverride",
+			custom:   map[string]string{docFile: `{"Name":"versioned","Doc":"Custom synopsis."}`},
+			wantName: "versioned", wantDoc: "Custom synopsis.",
+		},
+		{
+			name:     "DocumentationOverrideWithDifferentName",
+			custom:   map[string]string{docFile: `{"Name":"overridden","Doc":"Custom synopsis."}`},
+			wantName: "versioned",
+		},
+		{
+			name: "DocumentationWithDifferentPath",
+			custom: map[string]string{
+				exportFile: overridden,
+				docFile:    `{"Path":"example.com/other","Name":"other","Doc":"Unrelated synopsis."}`,
+			},
+			wantName: "overridden",
+		},
+		{
+			name: "DocumentationWithInvalidName",
+			custom: map[string]string{
+				exportFile: overridden,
+				docFile:    `{"Path":"example.com/versioned/v2","Name":"bad name","Doc":"Custom synopsis."}`,
+			},
+			wantName: "overridden", wantDoc: "Custom synopsis.",
+		},
+		{name: "UnreadableExport", custom: map[string]string{exportFile: ""}},
+		{
+			name: "UnreadableExportWithMatchingDocumentation",
+			custom: map[string]string{
+				exportFile: "",
+				docFile:    `{"Name":"overridden","Doc":"Custom synopsis."}`,
+			},
+			wantName: "overridden", wantDoc: "Custom synopsis.",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var custom []byte
+			if tt.custom != nil {
+				custom = newPkgDataZip(t, tt.custom)
+			}
+			data, err := newData(embedded, custom)
+			require.NoError(t, err)
+			for range 2 {
+				name, detail := data.ImportDocumentation(pkgPath)
+				assert.Equal(t, tt.wantName, name)
+				assert.Equal(t, tt.wantDoc, detail)
+			}
+		})
+	}
+}
+
+func TestDataReadExportName(t *testing.T) {
+	const pkgPath = "fmt"
+	const exportFile = pkgPath + pkgExportSuffix
+	const indexed = "i\x03\x05\x00" + "\x00\x03fmt" + "\x01\x00\x01\x00\x00"
+	// An indexed export with an explicit package path uses the full decoder.
+	const explicit = "i\x03\x0c\x00" + "\x03fmt\x07renamed" + "\x01\x00\x04\x00\x00"
+	for _, tt := range []struct {
+		name  string
+		files map[string]string
+		path  string
+		want  string
+	}{
+		{name: "Indexed", files: map[string]string{exportFile: indexed}, path: pkgPath, want: "fmt"},
+		{name: "ExplicitPackagePath", files: map[string]string{exportFile: explicit}, path: pkgPath, want: "renamed"},
+		{name: "UnknownVersion", files: map[string]string{exportFile: "i\x7f" + indexed[2:]}, path: pkgPath},
+		{name: "MissingExport", path: pkgPath},
+		{name: "Unsafe", path: "unsafe", want: "unsafe"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			data, err := New(newPkgDataZip(t, tt.files))
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, data.readExportName(tt.path))
+		})
+	}
+
+	t.Run("BadChecksum", func(t *testing.T) {
+		var buf bytes.Buffer
+		zw := zip.NewWriter(&buf)
+		w, err := zw.CreateRaw(&zip.FileHeader{
+			Name:               exportFile,
+			Method:             zip.Store,
+			CRC32:              1,
+			CompressedSize64:   uint64(len(indexed)),
+			UncompressedSize64: uint64(len(indexed)),
+		})
+		require.NoError(t, err)
+		_, err = io.WriteString(w, indexed)
+		require.NoError(t, err)
+		require.NoError(t, zw.Close())
+
+		data, err := New(buf.Bytes())
+		require.NoError(t, err)
+		assert.Empty(t, data.readExportName(pkgPath))
+	})
+}
+
+func TestIndexedExportName(t *testing.T) {
+	t.Run("GeneratedWithDependency", func(t *testing.T) {
+		pkg := gotypes.NewPackage("example.com/versioned/v2", "versioned")
+		dep := gotypes.NewPackage("example.com/dependency", "dependency")
+		obj := gotypes.NewTypeName(token.NoPos, dep, "Value", nil)
+		dep.Scope().Insert(obj)
+		depType := gotypes.NewNamed(obj, gotypes.Typ[gotypes.Int], nil)
+		pkg.Scope().Insert(gotypes.NewVar(token.NoPos, pkg, "Result", depType))
+
+		var buf bytes.Buffer
+		require.NoError(t, gcexportdata.Write(&buf, token.NewFileSet(), pkg))
+		require.GreaterOrEqual(t, buf.Len(), 2)
+		assert.Equal(t, pkg.Name(), indexedExportName(buf.Bytes()[2:]))
+	})
+
+	const (
+		header      = "\x05\x00"
+		stringTable = "\x00\x03pkg"
+		index       = "\x01\x00\x01\x00\x00"
+	)
+	for _, tt := range []struct {
+		name string
+		data string
+	}{
+		{name: "TruncatedStringSize", data: "\x80"},
+		{name: "TruncatedDeclarationSize", data: "\x05\x80"},
+		{name: "TruncatedSections", data: "\x05\x01" + stringTable},
+		{name: "EmptyIndex", data: header + stringTable + "\x00"},
+		{name: "TruncatedIndex", data: header + stringTable + "\x01\x00\x01"},
+		{name: "InvalidPathOffset", data: header + stringTable + "\x01\x05\x01\x00\x00"},
+		{name: "InvalidNameOffset", data: header + stringTable + "\x01\x00\x05\x00\x00"},
+		{name: "TruncatedPackageName", data: header + "\x00\x04pkg" + index},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			assert.Empty(t, indexedExportName([]byte(tt.data)))
+		})
+	}
+}
+
 func newPkgDataZip(t testing.TB, files map[string]string) []byte {
 	t.Helper()
 
@@ -354,6 +540,9 @@ func TestDataConcurrentAccess(t *testing.T) {
 					return
 				}
 				assert.Equal(t, "documentation", doc.Doc)
+				name, detail := data.ImportDocumentation(pkgPath)
+				assert.Empty(t, name)
+				assert.Equal(t, "documentation", detail)
 			}
 		})
 	}

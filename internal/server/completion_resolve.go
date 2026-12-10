@@ -56,19 +56,26 @@ type completionDocumentationReference struct {
 	DocumentationID uint64 `json:"documentationId,string,omitempty"`
 }
 
+// importDocLookup returns the name and documentation for an import candidate.
+type importDocLookup func(pkgPath string) (name, detail string)
+
 // deferredCompletionItemData holds a symbol item's reference and the source
-// text needed to render its documentation.
+// needed to render its documentation.
 type deferredCompletionItemData struct {
 	completionDefinitionData
 	completionDocumentationReference
 
-	overview string
-	detail   string
+	overview        string
+	detail          string
+	lookupImportDoc importDocLookup
 }
 
 // renderDocumentation produces the same documentation as an inline symbol item.
 func (d *deferredCompletionItemData) renderDocumentation(kind MarkupKind) *Or_CompletionItem_documentation {
 	def := symbolDefinition{ID: *d.Definition, Overview: d.overview, Detail: d.detail}
+	if d.lookupImportDoc != nil {
+		def.setImportDocumentation(d.lookupImportDoc(*def.ID.Package))
+	}
 	return completionDocumentation(def.markupContent(kind))
 }
 
@@ -106,8 +113,8 @@ func (s *Server) prepareCompletionDocumentation(items []CompletionItem, kind Mar
 	if len(sources) == 0 {
 		return completionDocumentationBatch{}
 	}
-	// Inline a single short item to save a resolve round trip, including in Markdown.
-	shortSingleItem := len(items) == 1 && sourceBytes <= shortCompletionDocumentationBytes
+	// Inline a single item with known short documentation to save a resolve round trip.
+	shortSingleItem := len(items) == 1 && sources[0].lookupImportDoc == nil && sourceBytes <= shortCompletionDocumentationBytes
 	if shortSingleItem || sourceBytes > maxCompletionDocumentationBytes {
 		inlineCompletionDocumentation(items, kind)
 		return completionDocumentationBatch{}
@@ -142,6 +149,7 @@ func inlineCompletionDocumentation(items []CompletionItem, kind MarkupKind) {
 		item.Data = &data.XGoCompletionItemData
 		// The inline item still points into this allocation.
 		data.overview, data.detail = "", ""
+		data.lookupImportDoc = nil
 	}
 }
 

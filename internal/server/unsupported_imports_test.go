@@ -5,7 +5,6 @@ import (
 	gotypes "go/types"
 	"testing"
 
-	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -18,8 +17,8 @@ func TestServerImportPolicy(t *testing.T) {
 	s.supportedDirectImports = []string{"fmt"}
 	packagePaths := []string{path, "fmt"}
 	s.listPkgs = func() ([]string, error) { return packagePaths, nil }
-	s.lookupPkgDoc = func(path string) (*pkgdoc.PkgDoc, error) {
-		return &pkgdoc.PkgDoc{Doc: "Package " + path + " provides test functions."}, nil
+	s.lookupImportDoc = func(path string) (name, detail string) {
+		return "", "Package " + path + " provides test functions."
 	}
 
 	report, err := s.diagnosticsAt(s.requestProject())

@@ -235,7 +235,10 @@ Red = iota
 		proj := s.getProj()
 		original, err := enumInfoForProject(proj)
 		require.NoError(t, err)
-		snapshot := New(proj.Snapshot(), nil, s.fileMapGetter, &MockScheduler{}, s.listPkgs, s.lookupPkgDoc, nil)
+		snapshot := New(proj.Snapshot(), nil, s.fileMapGetter, &MockScheduler{}, nil, nil)
+		snapshot.listPkgs = s.listPkgs
+		snapshot.lookupPkgDoc = s.lookupPkgDoc
+		snapshot.lookupImportDoc = s.lookupImportDoc
 		s.ModifyFiles([]FileChange{{
 			Path: "enums.xgo", Content: []byte(`type Color const (
 Ruby = iota

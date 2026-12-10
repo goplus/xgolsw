@@ -92,4 +92,4 @@ jobs:
           GOARCH: wasm
         run: |
           export PATH="$(go env GOROOT)/lib/wasm:$PATH"
-          go test -v -shuffle=on -run 'TestServer(IndexedMemberCompletion|NestedCallMemberCompletion|CallMemberCompletion|.*BuiltinMethod)' ./internal/server
+          go test -v -shuffle=on -run 'TestServer((Indexed|NestedCall|Call)MemberCompletion|.*BuiltinMethod|TextDocumentCompletionImport)' ./internal/server

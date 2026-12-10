@@ -370,7 +370,7 @@ func TestServerCompletionDocumentationCache(t *testing.T) {
 		t.Cleanup(s.Close)
 		var sources []*deferredCompletionItemData
 		for range maxRecentCompletionBatches + 1 {
-			items := []CompletionItem{(symbolDefinition{Overview: overview}).completionItem(Markdown, true)}
+			items := []CompletionItem{(symbolDefinition{Overview: overview}).completionItem(Markdown, true, nil)}
 			batch := s.prepareCompletionDocumentation(items, Markdown)
 			s.beginCompletionReply(batch)
 			s.finishCompletionReply(batch.firstID, nil)
@@ -393,13 +393,13 @@ func TestServerCompletionDocumentationCache(t *testing.T) {
 		s := newTestServer(t, nil)
 		t.Cleanup(s.Close)
 		def := symbolDefinition{Overview: overview}
-		published := s.prepareCompletionDocumentation([]CompletionItem{def.completionItem(Markdown, true)}, Markdown)
+		published := s.prepareCompletionDocumentation([]CompletionItem{def.completionItem(Markdown, true, nil)}, Markdown)
 		s.beginCompletionReply(published)
 		s.finishCompletionReply(published.firstID, nil)
 		source, _ := s.completionDocs.lookup(published.firstID)
 		require.NotNil(t, source)
 
-		pending := s.prepareCompletionDocumentation([]CompletionItem{def.completionItem(Markdown, true)}, Markdown)
+		pending := s.prepareCompletionDocumentation([]CompletionItem{def.completionItem(Markdown, true, nil)}, Markdown)
 		s.beginCompletionReply(pending)
 		source, _ = s.completionDocs.lookup(pending.firstID)
 		require.NotNil(t, source)
@@ -410,7 +410,7 @@ func TestServerCompletionDocumentationCache(t *testing.T) {
 		assert.Nil(t, source)
 		source, _ = s.completionDocs.lookup(published.firstID)
 		assert.Nil(t, source)
-		items := []CompletionItem{def.completionItem(Markdown, true)}
+		items := []CompletionItem{def.completionItem(Markdown, true, nil)}
 		batch := s.prepareCompletionDocumentation(items, Markdown)
 		assert.Empty(t, batch.items)
 		assert.Zero(t, requireValueAs[*deferredCompletionItemData](t, items[0].Data).DocumentationID)
@@ -422,7 +422,7 @@ func TestServerCompletionDocumentationCache(t *testing.T) {
 		results := make([][]CompletionItem, maxRecentCompletionBatches)
 		var group sync.WaitGroup
 		for i := range results {
-			items := []CompletionItem{(symbolDefinition{Overview: overview}).completionItem(Markdown, true)}
+			items := []CompletionItem{(symbolDefinition{Overview: overview}).completionItem(Markdown, true, nil)}
 			results[i] = items
 			group.Go(func() {
 				batch := s.prepareCompletionDocumentation(items, Markdown)
@@ -441,24 +441,37 @@ func TestServerCompletionDocumentationCache(t *testing.T) {
 	})
 
 	for _, tt := range []struct {
-		name  string
-		count int
-		bytes int
+		name            string
+		count           int
+		bytes           int
+		lookupImportDoc importDocLookup
 	}{
-		{"TooManyItems", maxCompletionDocumentationItems + 1, 0},
-		{"TooMuchDocumentation", 1, maxCompletionDocumentationBytes},
+		{name: "TooManyItems", count: maxCompletionDocumentationItems + 1},
+		{name: "TooMuchDocumentation", count: 1, bytes: maxCompletionDocumentationBytes},
+		{
+			name:  "TooManyImportItems",
+			count: maxCompletionDocumentationItems + 1,
+			lookupImportDoc: func(string) (name, detail string) {
+				return "versioned", "Exports a value."
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			s := newTestServer(t, nil)
 			t.Cleanup(s.Close)
-			def := symbolDefinition{Overview: overview, Detail: strings.Repeat("x", tt.bytes)}
+			def := symbolDefinition{
+				ID:       XGoDefinitionIdentifier{Package: new("example.com/versioned/v2")},
+				Overview: overview,
+				Detail:   strings.Repeat("x", tt.bytes),
+			}
 			items := make([]CompletionItem, tt.count)
-			items[0] = def.completionItem(PlainText, true)
+			items[0] = def.completionItem(PlainText, true, tt.lookupImportDoc)
 			require.Nil(t, items[0].Documentation)
 			data := requireValueAs[*deferredCompletionItemData](t, items[0].Data)
 			s.prepareCompletionDocumentation(items, PlainText)
-			assert.Equal(t, def.completionItem(PlainText, false), items[0])
+			assert.Equal(t, def.completionItem(PlainText, false, tt.lookupImportDoc), items[0])
 			assert.Zero(t, len(data.overview)+len(data.detail))
+			assert.Nil(t, data.lookupImportDoc)
 			assert.Zero(t, s.completionDocs.nextID)
 		})
 	}

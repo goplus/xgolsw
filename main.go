@@ -78,7 +78,7 @@ func NewXGoLanguageServer(this js.Value, args []js.Value) any {
 	if err != nil {
 		return fmt.Errorf("NewXGoLanguageServer: %w", err)
 	}
-	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data.ListPkgs, data.GetPkgDoc, options.supportedDirectImports)
+	s.server = server.New(project, s, fileMapGetter, &JSScheduler{}, data, options.supportedDirectImports)
 	return s.jsValue()
 }
 

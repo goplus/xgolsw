@@ -61,18 +61,21 @@ func newTestServer(t testing.TB, files map[string][]byte) *Server {
 	proj.PkgPath = "main"
 	proj.SetModule(newTestModule(t, testframework.NewBaseModule(t).Module))
 	proj.Importer = testPackageImporter(t, testframework.NewBaseImporter(t, proj.Fset))
-	return New(proj, newMockReplier(), fileMapGetter(files), &MockScheduler{},
-		func() ([]string, error) { return nil, nil },
-		func(pkgPath string) (*pkgdoc.PkgDoc, error) {
-			t.Helper()
+	s := New(proj, newMockReplier(), fileMapGetter(files), &MockScheduler{}, nil, nil)
+	s.listPkgs = func() ([]string, error) { return nil, nil }
+	s.lookupPkgDoc = func(pkgPath string) (*pkgdoc.PkgDoc, error) {
+		t.Helper()
 
-			if err := checkNonSpxDocumentation(t, pkgPath); err != nil {
-				return nil, err
-			}
-			return nil, fs.ErrNotExist
-		},
-		nil,
-	)
+		if err := checkNonSpxDocumentation(t, pkgPath); err != nil {
+			return nil, err
+		}
+		return nil, fs.ErrNotExist
+	}
+	s.lookupImportDoc = func(pkgPath string) (name, detail string) {
+		checkNonSpxDocumentation(t, pkgPath)
+		return "", ""
+	}
+	return s
 }
 
 func newFrameworkTestServer(t testing.TB, files map[string][]byte) *Server {
@@ -100,9 +103,10 @@ func newFrameworkTestServerWithModule(t testing.TB, files map[string][]byte, mod
 	proj.PkgPath = "main"
 	proj.SetModule(newTestModule(t, mod.Module))
 	proj.Importer = testPackageImporter(t, testframework.NewImporter(t, proj.Fset))
-	listPkgs := func() ([]string, error) { return []string{testframework.PkgPath}, nil }
 	frameworkDoc := testframework.NewPkgDoc(t)
-	lookupPkgDoc := func(pkgPath string) (*pkgdoc.PkgDoc, error) {
+	s := New(proj, newMockReplier(), fileMapGetter(files), &MockScheduler{}, nil, nil)
+	s.listPkgs = func() ([]string, error) { return []string{testframework.PkgPath}, nil }
+	s.lookupPkgDoc = func(pkgPath string) (*pkgdoc.PkgDoc, error) {
 		t.Helper()
 
 		if err := checkNonSpxDocumentation(t, pkgPath); err != nil {
@@ -113,7 +117,13 @@ func newFrameworkTestServerWithModule(t testing.TB, files map[string][]byte, mod
 		}
 		return nil, fs.ErrNotExist
 	}
-	return New(proj, newMockReplier(), fileMapGetter(files), &MockScheduler{}, listPkgs, lookupPkgDoc, nil)
+	s.lookupImportDoc = func(pkgPath string) (name, detail string) {
+		if checkNonSpxDocumentation(t, pkgPath) == nil && pkgPath == testframework.PkgPath {
+			return frameworkDoc.Name, frameworkDoc.Doc
+		}
+		return "", ""
+	}
+	return s
 }
 
 func newTestModule(t testing.TB, config modload.Module) *xgo.Module {
