@@ -22,6 +22,7 @@ import (
 	"slices"
 
 	"github.com/goplus/xgo/ast"
+	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgolsw/internal/analysis/ast/astutil"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
@@ -163,14 +164,14 @@ func (o callOverload) withInstance(sig *gotypes.Signature) callOverload {
 // expandsCallResults reports whether a single written argument can supply
 // several values to this signature.
 func (o callOverload) expandsCallResults(info *types.Info, call *ast.CallExpr) bool {
-	// Inference runs on the written argument before gogen expands its results.
 	typeArgs := xgoutil.NormalizedCallExprTypeArgCount(o.function(), o.params)
-	if o.signature.TypeParams().Len() > typeArgs {
-		return false
-	}
 	count := o.params.Len() - typeArgs
 	variadic := o.signature.Variadic()
 	if count < 2 && !variadic {
+		return false
+	}
+	// Gogen checks arity during inference before it expands the sole operand.
+	if o.signature.TypeParams().Len() > typeArgs && (!variadic || count > 2) {
 		return false
 	}
 	// Bound templates insert a receiver before the written argument.
@@ -196,17 +197,16 @@ func (o callOverload) expandsCallResults(info *types.Info, call *ast.CallExpr) b
 // constraints on the types or number of a nested call's results.
 func (o callOverload) acceptsAnyCallResults() bool {
 	typeArgs := xgoutil.NormalizedCallExprTypeArgCount(o.function(), o.params)
-	if !o.signature.Variadic() || o.params.Len()-typeArgs != 1 {
+	if !o.signature.Variadic() || o.params.Len()-typeArgs != 1 || o.signature.TypeParams().Len() > typeArgs {
 		return false
 	}
 	slice, ok := o.params.At(typeArgs).Type().(*gotypes.Slice)
 	return ok && gotypes.AssignableTo(gotypes.Universe.Lookup("any").Type(), slice.Elem())
 }
 
-// matchesCallResults checks the nested call against this candidate's value
-// parameters after skipping XGox type arguments. A single result can trigger
-// generic inference. Expanded results use Go parameter types.
-func (o callOverload) matchesCallResults(info *types.Info, call *ast.CallExpr, results *gotypes.Tuple) bool {
+// matchesCallResults checks the nested call as an argument to the candidate.
+// Generic inference receives multiple results as one operand before expansion.
+func (o callOverload) matchesCallResults(info *types.Info, inferer *xgoutil.CallExprSignatureInferer, call *ast.CallExpr, arg ast.Expr, results *gotypes.Tuple) bool {
 	count := results.Len()
 	typeArgs := xgoutil.NormalizedCallExprTypeArgCount(o.function(), o.params)
 	paramCount := o.params.Len() - typeArgs
@@ -214,29 +214,49 @@ func (o callOverload) matchesCallResults(info *types.Info, call *ast.CallExpr, r
 		return false
 	}
 	if count == 1 {
-		if xgoutil.RequiredParamCount(info, o.signature, o.params, typeArgs)-typeArgs > 1 {
-			return false
-		}
-		want := callExprParamType(o.signature, o.params, typeArgs, false)
-		return o.matchesArgumentResult(info, call, call.Args[len(call.Args)-1], results.At(0).Type(), want)
+		bound, want, ok := o.matchSourceArgs(info, inferer, call, arg, true, nil)
+		return ok && bound.matchesArgumentResult(info, inferer, call, arg, results.At(0).Type(), want)
 	}
-	if !o.expandsCallResults(info, call) || (!o.signature.Variadic() && count != paramCount) ||
+	args, _ := xgoutil.CallExprArgsForSignature(info, call, o.signature, o.params)
+	if len(args) != typeArgs+1 || !o.expandsCallResults(info, call) || (!o.signature.Variadic() && count != paramCount) ||
 		(o.signature.Variadic() && count < paramCount-1) {
 		return false
 	}
+	if o.signature.TypeParams().Len() > typeArgs {
+		operand := results
+		var values []*gotypes.Var
+		for i := range count {
+			if _, pending := results.At(i).Type().(*unresolvedCallResult); pending {
+				if values == nil {
+					values = slices.Collect(results.Variables())
+				}
+				values[i] = gotypes.NewVar(token.NoPos, nil, "", gotypes.Typ[gotypes.Invalid])
+			}
+		}
+		if values != nil {
+			// Preserve the tuple shape for inference and check pending results below.
+			operand = gotypes.NewTuple(values...)
+		}
+		instance, _ := inferer.Infer(info, call, o.function(), o.signature, o.params, arg, operand)
+		if instance == nil || values == nil {
+			return instance != nil
+		}
+		o = o.withInstance(instance)
+	}
 	return callResultTupleMatches(info, results, func(i int) gotypes.Type {
 		return callExprParamType(o.signature, o.params, typeArgs+i, true)
-	})
+	}, callResultRequirements{})
 }
 
 // matchesArgumentResult checks a replacement against the inferred call or its
 // expected argument type when inference is unavailable.
-func (o callOverload) matchesArgumentResult(info *types.Info, call *ast.CallExpr, arg ast.Expr, result, want gotypes.Type) bool {
+func (o callOverload) matchesArgumentResult(info *types.Info, inferer *xgoutil.CallExprSignatureInferer,
+	call *ast.CallExpr, arg ast.Expr, result, want gotypes.Type,
+) bool {
 	if _, unresolved := result.(*unresolvedCallResult); unresolved {
 		return callResultValueMatches(info, result, want, nil)
 	}
 	if sig := o.signature; sig != nil {
-		var inferer xgoutil.CallExprSignatureInferer
 		if instance, checked := inferer.Infer(info, call, o.function(), sig, o.params, arg, result); checked {
 			return instance != nil
 		}
@@ -285,20 +305,44 @@ func callExprOverloads(typeInfo *types.Info, callExpr *ast.CallExpr) []callOverl
 	return overloads
 }
 
+// callOverloadsForResultArity mirrors Gogen's two-result check when the outer
+// call can select an overload with that arity.
+func callOverloadsForResultArity(overloads []callOverload, call *ast.CallExpr, path []ast.Node) []callOverload {
+	if len(overloads) < 2 {
+		return overloads
+	}
+	index := slices.Index(path, ast.Node(call))
+	if index < 0 || compilerCallLHS(path[index:]) != 2 {
+		return overloads
+	}
+	matches := overloads[:0]
+	for _, overload := range overloads {
+		if overload.signature.Results().Len() == 2 {
+			matches = append(matches, overload)
+		}
+	}
+	if len(matches) != 0 {
+		return matches
+	}
+	return overloads
+}
+
 // matchArgs checks the call against the candidate and returns the bound
 // parameters and the expected type of the edited argument. A nil edited
 // expression checks every argument. Each candidate resolves the argument position.
 func (o callOverload) matchArgs(typeInfo *types.Info, call *ast.CallExpr, edited ast.Expr) (callOverload, gotypes.Type, bool) {
-	return o.matchSourceArgs(typeInfo, call, edited, false, nil)
+	var inferer xgoutil.CallExprSignatureInferer
+	return o.matchSourceArgs(typeInfo, &inferer, call, edited, false, nil)
 }
 
 // matchSourceArgs also checks the minimum arity when the written argument list
 // is complete. Argument completion and signature help allow missing operands.
 // A custom matcher uses the parameter types already bound by the caller.
-func (o callOverload) matchSourceArgs(typeInfo *types.Info, call *ast.CallExpr, edited ast.Expr, complete bool,
-	matchValue func(*types.Info, xgoutil.ResolvedCallExprArg) bool,
+func (o callOverload) matchSourceArgs(typeInfo *types.Info, inferer *xgoutil.CallExprSignatureInferer,
+	call *ast.CallExpr, edited ast.Expr, complete bool, matchValue func(*types.Info, xgoutil.ResolvedCallExprArg) bool,
 ) (callOverload, gotypes.Type, bool) {
-	args, ellipsis := xgoutil.CallExprArgsForSignature(typeInfo, call, o.signature, o.params)
+	args, _ := xgoutil.CallExprArgsForSignature(typeInfo, call, o.signature, o.params)
+	ellipsis := call.Ellipsis.IsValid()
 	count := callArgumentSlots(call, args)
 	if ellipsis && (!o.signature.Variadic() || count != o.params.Len()) {
 		return o, nil, false
@@ -314,7 +358,7 @@ func (o callOverload) matchSourceArgs(typeInfo *types.Info, call *ast.CallExpr, 
 	}
 	if typeInfo != nil && skipArgIndex != 0 && len(args) == 1 && len(call.Kwargs) == 0 && !ellipsis {
 		if results, ok := typeInfo.TypeOf(args[0]).(*gotypes.Tuple); ok && results.Len() > 1 {
-			return o, nil, o.matchesCallResults(typeInfo, call, results)
+			return o, nil, o.matchesCallResults(typeInfo, inferer, call, args[0], results)
 		}
 	}
 	if !o.signature.Variadic() && count > o.params.Len() {
@@ -447,6 +491,20 @@ func callValueArgMatchesType(typeInfo *types.Info, arg ast.Expr, want gotypes.Ty
 				}
 				return true
 			}
+		}
+	case *ast.TupleLit:
+		if tuple, ok := want.Underlying().(*gotypes.Struct); ok {
+			if len(arg.Elts) != 0 && len(arg.Elts) != tuple.NumFields() {
+				return false
+			}
+			for i, elt := range arg.Elts {
+				value := typeInfo.Types[elt]
+				value.Type = typeInfo.TypeOf(elt)
+				if xgoutil.IsValidType(value.Type) && !xgoutil.CallValueTypeMatches(typeInfo, value, tuple.Field(i).Type()) {
+					return false
+				}
+			}
+			return true
 		}
 	case *ast.SliceLit:
 		if slice, ok := want.Underlying().(*gotypes.Slice); ok {

@@ -1981,6 +1981,13 @@ func TestResolvedCallExprArgs(t *testing.T) {
 		contextual, ok := ResolveCallExprArg(typeInfo, call, valueArg)
 		require.True(t, ok)
 		assert.Same(t, fromTypeParam, contextual.ExpectedType)
+
+		unfinished := &ast.CallExpr{Fun: ast.NewIdent("missing")}
+		call.Args = []ast.Expr{&ast.TupleLit{Elts: []ast.Expr{typeArg, unfinished}}}
+		resolved = slices.Collect(ResolvedCallExprArgs(typeInfo, call))
+		require.Len(t, resolved, 2)
+		assert.Same(t, unfinished, resolved[1].Arg)
+		assert.False(t, resolved[1].IsTypeArg())
 	})
 
 	t.Run("XGoPackagePartialXGoxTemplateMethod", func(t *testing.T) {

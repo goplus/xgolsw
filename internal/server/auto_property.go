@@ -7,11 +7,13 @@ import (
 	gotypes "go/types"
 	"iter"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 
 	"github.com/goplus/gogen"
 	"github.com/goplus/xgo/token"
+	"github.com/goplus/xgolsw/internal/gogenutil"
 	"github.com/goplus/xgolsw/xgo"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
@@ -279,17 +281,84 @@ func canEvaluateConstantShift(pkg *gogen.Package, op token.Token, operands []got
 
 // conversionValue applies XGo's cast protocols to positional operands. A call
 // that keeps the synthetic callee is a native Go cast and needs Go checking.
-func (r *autoPropertyResolver) conversionValue(typ gotypes.Type, operands []*gogen.Element, ellipsis bool) (value gotypes.TypeAndValue, native bool) {
+func (r *autoPropertyResolver) conversionValue(typ gotypes.Type, operands []*gogen.Element, lhs int, ellipsis bool) (gotypes.TypeAndValue, bool) {
+	native := goast.NewIdent("_")
+	result := r.evaluateCall(&gogen.Element{Val: native, Type: gogen.NewTypeType(typ)}, operands, lhs, ellipsis)
+	if result == nil {
+		return gotypes.TypeAndValue{Type: gotypes.Typ[gotypes.Invalid]}, false
+	}
+	if call, ok := result.Val.(*goast.CallExpr); ok && goast.Unparen(call.Fun) == native {
+		return gotypes.TypeAndValue{}, true
+	}
+	return gotypes.TypeAndValue{Type: result.Type, Value: result.CVal}, false
+}
+
+// autoclosureOperand lowers an operand to a zero-argument closure with the given result type.
+func (r *autoPropertyResolver) autoclosureOperand(operand *gogen.Element, result gotypes.Type) *gogen.Element {
 	cb := r.codeBuilder()
 	stack := cb.InternalStack()
 	depth := stack.Len()
-	value.Type = gotypes.Typ[gotypes.Invalid]
 	defer func() {
 		stack.SetLen(depth)
-		repanicUnexpectedGogenError(recover(), false)
+		if recovered := recover(); !isGogenSourcePanic(recovered, false, false, []*gogen.Element{operand}) {
+			panic(recovered)
+		}
 	}()
-	callee := goast.NewIdent("_")
-	cb.Val(&gogen.Element{Val: callee, Type: gogen.NewTypeType(typ)})
+	cb.Val(operand)
+	if err := cb.ConvertToClosure(result); err != nil {
+		return nil
+	}
+	return cb.Get(-1)
+}
+
+// inferCompletionCall binds a signature before deferred lambdas are lowered.
+func (r *autoPropertyResolver) inferCompletionCall(sig *gotypes.Signature, operands []*gogen.Element, ellipsis bool) *gotypes.Signature {
+	defer func() {
+		if recovered := recover(); !isGogenSourcePanic(recovered, false, ellipsis, operands) {
+			panic(recovered)
+		}
+	}()
+	var flags gogen.InstrFlags
+	if ellipsis {
+		flags = gogen.InstrFlagEllipsis
+	}
+	fn := &gogen.Element{Val: goast.NewIdent("_"), Type: sig}
+	instance, err := gogen.InferFunc(r.codeBuilder().Pkg(), fn, sig, nil, operands, flags)
+	if err != nil {
+		return nil
+	}
+	return instance.(*gotypes.Signature)
+}
+
+// matchCompletionCall records Gogen's selection and inferred results for lowered operands.
+func (r *autoPropertyResolver) matchCompletionCall(fun *gotypes.Func, sig *gotypes.Signature, operands []*gogen.Element, lhs int, ellipsis bool) completionOverloadSelection {
+	previous := r.implementation
+	defer func() { r.implementation = previous }()
+	r.implementation = nil
+	callee := &goast.SelectorExpr{X: goast.NewIdent("_"), Sel: goast.NewIdent(fun.Name())}
+	result := r.evaluateCall(&gogen.Element{Val: callee, Type: sig}, operands, lhs, ellipsis)
+	if result == nil {
+		return completionOverloadSelection{}
+	}
+	implementation := r.implementation
+	if _, extended := gogen.CheckFuncEx(sig); !extended {
+		implementation = fun
+	}
+	return completionOverloadSelection{object: implementation, results: callResultTuple(result.Type)}
+}
+
+// evaluateCall runs a compiler call against prepared operands.
+func (r *autoPropertyResolver) evaluateCall(callee *gogen.Element, operands []*gogen.Element, lhs int, ellipsis bool) *gogen.Element {
+	cb := r.codeBuilder()
+	stack := cb.InternalStack()
+	depth := stack.Len()
+	defer func() {
+		stack.SetLen(depth)
+		if recovered := recover(); !isGogenSourcePanic(recovered, false, ellipsis, operands) {
+			panic(recovered)
+		}
+	}()
+	cb.Val(callee)
 	for _, operand := range operands {
 		cb.Val(operand)
 	}
@@ -297,14 +366,10 @@ func (r *autoPropertyResolver) conversionValue(typ gotypes.Type, operands []*gog
 	if ellipsis {
 		flags = gogen.InstrFlagEllipsis
 	}
-	if err := cb.CallWithEx(len(operands), 1, flags); err != nil {
-		return value, false
+	if err := cb.CallWithEx(len(operands), lhs, flags); err != nil {
+		return nil
 	}
-	result := cb.Get(-1)
-	if call, ok := result.Val.(*goast.CallExpr); ok && goast.Unparen(call.Fun) == callee {
-		return gotypes.TypeAndValue{}, true
-	}
-	return gotypes.TypeAndValue{Type: result.Type, Value: result.CVal}, false
+	return cb.Get(-1)
 }
 
 // resolveLocally reuses lookups whose results stay within the current request.
@@ -403,19 +468,21 @@ func (r *autoPropertyResolver) evaluate(key autoPropertyKey) (result autoPropert
 // repanicUnexpectedGogenError tolerates rejected source expressions while
 // leaving implementation errors visible.
 func repanicUnexpectedGogenError(recovered any, foldingConstants bool) {
-	switch recovered.(type) {
-	case nil, *gogen.CodeError, *gogen.MatchError, *gogen.ImportError:
-		return
-	}
-	if !isGogenSourcePanic(recovered, foldingConstants) {
+	if !isGogenSourcePanic(recovered, foldingConstants, false, nil) {
 		panic(recovered)
 	}
 }
 
-// isGogenSourcePanic recognizes untyped diagnostics emitted by the pinned
-// gogen version. Use the panic site to distinguish them from the same panic
-// types raised by unrelated code.
-func isGogenSourcePanic(recovered any, foldingConstants bool) bool {
+// isGogenSourcePanic recognizes Gogen source diagnostics. Typed diagnostics
+// are identified by type. Other panics must come from a known compiler site.
+func isGogenSourcePanic(recovered any, foldingConstants, ellipsis bool, operands []*gogen.Element) bool {
+	switch recovered.(type) {
+	case nil, *gogen.CodeError, *gogen.MatchError, *gogen.ImportError:
+		return true
+	}
+	if gogenutil.IsTupleInferencePanic(recovered, operands) {
+		return true
+	}
 	var pcs [16]uintptr
 	frames := runtime.CallersFrames(pcs[:runtime.Callers(2, pcs[:])])
 	var panicking, logged bool
@@ -435,6 +502,25 @@ func isGogenSourcePanic(recovered any, foldingConstants bool) bool {
 				// Gogen indexes a missing explicit type argument before
 				// it can report a match error or try another candidate.
 				return runtimeError
+			case "github.com/goplus/gogen.inferFunc":
+				// With ellipsis, inference can index an absent operand.
+				err, ok := recovered.(runtime.Error)
+				return ellipsis && ok && strings.HasPrefix(err.Error(), "runtime error: index out of range")
+			case "go/types.assert":
+				// Gogen can pass mismatched variadic operands to Go inference.
+				caller, _ := frames.Next()
+				message, _ := recovered.(string)
+				return ellipsis && caller.Function == "go/types.(*Checker).infer" && strings.HasSuffix(message, ": assertion failed")
+			case "go/types.(*comparer).identical", "go/types.(*tpWalker).isParameterized", "go/types.(*unifier).nify":
+				// Some signatures pass Gogen's internal type operand to
+				// go/types before it can be converted to a reflect.Type.
+				message, _ := recovered.(string)
+				typeUnification := strings.HasPrefix(message, "u.nify(") && strings.Contains(message, "TypeType{")
+				return (message == "unreachable" || message == "unexpected *gogen.TypeType" || typeUnification) &&
+					slices.ContainsFunc(operands, func(operand *gogen.Element) bool {
+						_, isType := operand.Type.(*gogen.TypeType)
+						return isType
+					})
 			case "github.com/goplus/gogen.matchRcast":
 				// A reverse cast method with parameters is rejected here.
 				return logged

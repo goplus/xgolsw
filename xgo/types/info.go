@@ -24,6 +24,7 @@ import (
 	"github.com/goplus/xgo/ast"
 	"github.com/goplus/xgo/token"
 	"github.com/goplus/xgo/x/typesutil"
+	"github.com/goplus/xgolsw/internal/gogenutil"
 )
 
 // Info is an enhanced version of [typesutil.Info] for XGo projects. It embeds
@@ -125,7 +126,7 @@ func (i *Info) InferCallSignature(fn *gogen.Element, sig *gotypes.Signature, arg
 	} else {
 		pkg = newCallInferencePackage()
 	}
-	return gogen.InferFunc(pkg, fn, sig, nil, args, 0)
+	return gogenutil.InferFunc(pkg, fn, sig, nil, args, 0)
 }
 
 // newCallInferencePackage creates a compiler context without loading builtins.

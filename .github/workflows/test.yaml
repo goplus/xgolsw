@@ -86,3 +86,10 @@ jobs:
           export PATH="$(go env GOROOT)/lib/wasm:$PATH"
           go test -v -shuffle=on -tags=test_no_pkgdata -overlay=testdata/no-pkgdata/overlay.json . ./xgo/types
           go test -v -tags=test_no_pkgdata -overlay=testdata/no-pkgdata/overlay.json -run '^TestProjectTypeInfo$/LargeInferredCompositeLiterals$' ./xgo
+      - name: Test WebAssembly editor features with embedded package data
+        env:
+          GOOS: js
+          GOARCH: wasm
+        run: |
+          export PATH="$(go env GOROOT)/lib/wasm:$PATH"
+          go test -v -shuffle=on -run 'TestServer(IndexedMemberCompletion|NestedCallMemberCompletion|CallMemberCompletion|.*BuiltinMethod)' ./internal/server

@@ -27,9 +27,14 @@ func packed(value PairValue) {}
 func expanded(first int, second bool) {}
 func use = (packed; expanded)
 `
+	const assignmentOverloads = `func number(value int) int { return value }
+func pair(value string) (int, int) { return 1, 2 }
+func use = (number; pair)
+var a, b int
+`
 	for _, tt := range []struct {
-		name, declarations, call string
-		want                     []string
+		name, declarations, call, wantError string
+		want                                []string
 	}{
 		{name: "SingleArgument", declarations: "func use(int) {}\n", call: "use(options.|count())", want: []string{"Count"}},
 		{name: "StringArgument", declarations: "func use(string) {}\n", call: "use(options.|label())", want: []string{"Label"}},
@@ -54,6 +59,18 @@ func use(bool) {}
 		{name: "Conversion", call: "_ = string(options.|label())", want: []string{"Count", "Counts", "Flag", "Label", "Pair"}},
 		{name: "StandaloneGoCall", call: "go options.|count()", want: []string{"Count", "Counts", "Flag", "Label", "Pair"}},
 		{name: "MultipleResults", declarations: "func use(int, string) {}\n", call: "use(options.|pair())", want: []string{"Pair"}},
+		{
+			name: "MultipleResultsInTupleEllipsis", declarations: "func use(int, string) {}\n",
+			call: "use((options.|pair() ...))", want: []string{"Pair"},
+		},
+		{
+			name: "VariadicResultsInTupleEllipsis", declarations: "func use(values ...int) {}\n",
+			call: "use((options.|counts() ...))", want: []string{"Count", "Counts"},
+		},
+		{
+			name: "IncompleteCalleeInTupleEllipsis", declarations: "func use(int, string) {}\n",
+			call: "use((options.|pai() ...))", wantError: "options.pai undefined", want: []string{"Pair"},
+		},
 		{
 			name: "RepeatedAndLongerResultLists",
 			declarations: `func (Options) MoreCounts() (int, int) { return 2, 3 }
@@ -99,6 +116,42 @@ func use = (one; two)
 			call: "use(options.|pair())",
 			want: []string{"Count", "Pair"},
 		},
+		{name: "OverloadedAssignment", declarations: assignmentOverloads, call: "a, b = use(options.|label())", want: []string{"Label"}},
+		{name: "OverloadedStatement", declarations: assignmentOverloads, call: "use(options.|label())", want: []string{"Count", "Label"}},
+		{
+			name: "IncompleteArgumentInOverloadedAssignment", declarations: assignmentOverloads,
+			call: "a, b = use(options.|lab())", wantError: "options.lab undefined", want: []string{"Label"},
+		},
+		{
+			name: "OverloadedAssignmentWithExpandedResults",
+			declarations: `func number(values ...any) int { return len(values) }
+func pair(first, second int) (int, int) { return first, second }
+func use = (number; pair)
+var a, b int
+`,
+			call: "a, b = use(options.|counts())",
+			want: []string{"Counts"},
+		},
+		{
+			name: "OverloadedAssignmentWithIncompatibleExpansion",
+			declarations: `func number(first, second int) int { return first }
+func pair(value string) (int, int) { return 1, 2 }
+func use = (number; pair)
+var a, b int
+`,
+			call: "a, b = use(options.|label())",
+			want: []string{"Label"},
+		},
+		{
+			name: "OverloadedAssignmentWithoutMatchingArity",
+			declarations: `func number(value int) int { return value }
+func text(value string) string { return value }
+func use = (number; text)
+var a, b int
+`,
+			call: "a, b = use(options.|label())", wantError: "assignment mismatch: 2 variables",
+			want: []string{"Count", "Label"},
+		},
 		{
 			name: "PackedTupleArgument",
 			declarations: `type PairValue (first string, second int)
@@ -128,7 +181,12 @@ func use = (packed; expanded)
 			source, pos := typeDisplayTestSource(t, declarations+tt.declarations+tt.call+"\n")
 			s := newTestServer(t, map[string][]byte{filename: []byte(source)})
 			t.Cleanup(s.Close)
-			requireNoDiagnostics(t, s)
+			if tt.wantError == "" {
+				requireNoDiagnostics(t, s)
+			} else {
+				_, err := s.requestProject().TypeInfo()
+				require.ErrorContains(t, err, tt.wantError)
+			}
 
 			items := completionItemsAt(t, s, filename, pos)
 			assert.ElementsMatch(t, tt.want, completionItemLabels(items))
@@ -322,6 +380,92 @@ func use = (useCount; useLabel)
 	}
 }
 
+func TestServerNestedCallMemberCompletionGenericVariadic(t *testing.T) {
+	const declarations = `func Sum[T int](values ...int) int { return len(values) }
+func Tail[T int](first int, values ...int) int { return first }
+func XGox_TypedSum[A any, T int](values ...int) int { return len(values) }
+func Generic[T any](values ...T) int { return len(values) }
+func Pair() (int, int) { return 1, 2 }
+func PairText() (int, string) { return 1, "" }
+func Double[T any](value T) (T, T) { return value, value }
+func Mixed[T any](value T) (T, string) { return value, "" }
+func One() int { return 1 }
+`
+	for _, tt := range []struct {
+		name, source, wantError, present string
+	}{
+		{name: "Inferred", source: "sum = f.Sum(f.|Pair())", present: "pair"},
+		{name: "InferredInTupleEllipsis", source: "sum = f.Sum((f.|Pair() ...))", present: "pair"},
+		{name: "FixedAndVariadic", source: "sum = f.Tail(f.|Pair())", present: "pair"},
+		{name: "PartialXGox", source: "sum = f.typedSum(string, f.|Pair())", present: "pair"},
+		{name: "PartialXGoxInTuple", source: "sum = f.typedSum((string, f.|Pair()))", present: "pair"},
+		{
+			name: "IncompleteCalleeInXGoxTupleEllipsis", source: "sum = f.typedSum((string, f.|Pai() ...))",
+			wantError: "undefined: f.Pai", present: "pair",
+		},
+		{name: "PartialBracket", source: "sum = f.XGox_TypedSum[string](f.|Pair())", present: "pair"},
+		{
+			name: "IncompleteCallee", source: "sum = f.Sum(f.|Pai())",
+			wantError: "undefined: f.Pai", present: "pair",
+		},
+		{
+			name: "IncompleteResults", source: "sum = f.Sum(f.Double(1))\nsum = f.Sum(f.|Double(missing))",
+			wantError: "undefined: missing", present: "double",
+		},
+		{name: "TupleCannotInferTypeParameter", source: "sum = f.Generic(f.|One())"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, "import f \"example.com/framework\"\nvar sum int\n"+tt.source+"\n")
+			s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			setImportTestFrameworkMethods(t, s, declarations)
+			if tt.wantError == "" {
+				requireNoDiagnostics(t, s)
+			} else {
+				_, err := s.requestProject().TypeInfo()
+				require.ErrorContains(t, err, tt.wantError)
+			}
+
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			if tt.present != "" {
+				assert.Contains(t, labels, tt.present)
+			} else {
+				assert.NotContains(t, labels, "pair")
+				assert.NotContains(t, labels, "double")
+			}
+			assert.NotContains(t, labels, "pairText")
+			assert.NotContains(t, labels, "mixed")
+		})
+	}
+}
+
+func TestServerNestedCallMemberCompletionTupleTypeOperand(t *testing.T) {
+	const filename = "main.xgo"
+	source, pos := typeDisplayTestSource(t, `import f "example.com/framework"
+var sum int
+sum = f.consume((string, f.Label() ...))
+sum = f.consume((string, f.|Pair() ...))
+`)
+	s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
+	t.Cleanup(s.Close)
+	setImportTestFrameworkSource(t, s, `package framework
+import "reflect"
+
+const XGoPackage = true
+func UseLabel(typ reflect.Type, value string) int { return len(value) }
+func XGox_Typed[A any, T int](values ...int) int { return len(values) }
+const XGoo_Consume = "UseLabel,Typed"
+func Pair() (int, int) { return 1, 2 }
+func Label() string { return "" }
+`)
+	requireNoDiagnostics(t, s)
+
+	labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+	assert.Contains(t, labels, "pair")
+	assert.Contains(t, labels, "label")
+}
+
 func TestServerCallMemberCompletionValueContext(t *testing.T) {
 	const declarations = `type Options struct{}
 func (Options) Count() int { return 2 }
@@ -405,11 +549,141 @@ n = dep.|applySamePair(1, 2)
 		assert.NotContains(t, labels, "applyTextValue")
 		assert.NotContains(t, labels, "providePair")
 	})
+
+	for _, tt := range []struct {
+		name, source, wantError string
+		want, absent            string
+	}{
+		{
+			name: "ReverseCastAssignment", source: "var src f.Source\nvar dst f.Destination\nvar ok bool\ndst, ok = f.|Desti(src)",
+			wantError: "undefined: f.Desti", want: "Destination",
+		},
+		{
+			name: "TupleEllipsisConversion", source: "var num f.Number\nnum = f.|Numbe((1 ...))",
+			wantError: "undefined: f.Numbe", want: "Number",
+		},
+		{
+			name: "TupleEllipsisSliceConversion", source: "var counts f.Counts\ncounts = f.|Count(([1]...))",
+			wantError: "undefined: f.Count", want: "Counts",
+		},
+		{
+			name: "CallEllipsisSliceConversion", source: "var counts f.Counts\ncounts = f.Counts([1]...)\ncounts = f.|Count([1]...)",
+			wantError: "undefined: f.Count", want: "Counts",
+		},
+		{
+			name: "GenericVariadicCastArity", source: "var n f.Number\nn = f.|Numbe([1]...)",
+			wantError: "undefined: f.Numbe", absent: "Number",
+		},
+		{
+			name: "CastBeforeGenericArityMismatch", source: "var n f.Spread\nn = f.Spread([1]...)\nn = f.|Sprea([1]...)",
+			wantError: "undefined: f.Sprea", want: "Spread",
+		},
+		{
+			name: "PartialTypeArgumentsAndEllipsis", source: "var n f.Packed__1[int, int]\nn = f.|Packe(int, [1]...)",
+			wantError: "undefined: f.Packe", absent: "Packed",
+		},
+		{
+			name:      "OverloadedCastBeforeGenericArityMismatch",
+			source:    "var n f.Packed__0[string]\nn = f.Packed(string, [\"a\"]...)\nn = f.|Packe(string, [\"a\"]...)",
+			wantError: "undefined: f.Packe", want: "Packed",
+		},
+		{
+			name: "MultiValueCastOperand", source: `var n f.Simple
+n = f.Simple(f.SourcePair())
+n = f.|Simpl(f.SourcePair())`,
+			wantError: "undefined: f.Simpl", want: "Simple",
+		},
+		{
+			name: "MultiValueOperandAndCastResults", source: `var n f.Checked
+var ok bool
+n, ok = f.Checked(f.SourcePair())
+n, ok = f.|Checke(f.SourcePair())`,
+			wantError: "undefined: f.Checke", want: "Checked", absent: "Simple",
+		},
+		{
+			name: "MultiValueCastOperandAfterTypeArgument", source: `var n f.Tagged__0[int]
+n = f.Tagged(int, f.SourcePair())
+n = f.|Tagge(int, f.SourcePair())`,
+			wantError: "undefined: f.Tagge", want: "Tagged",
+		},
+		{
+			name: "MultiValueOperandForNativeConversion", source: "var n f.Destination\nn = f.|Destin(f.SourcePair())",
+			wantError: "undefined: f.Destin", absent: "Destination",
+		},
+		{
+			name: "MultiValueOperandForInferredCast", source: "var n f.InferredPair\nn = f.|InferredPai(f.SourcePair())",
+			wantError: "undefined: f.InferredPai", absent: "InferredPair",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, "import f \"example.com/framework\"\n"+tt.source+"\n")
+			s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			setImportTestFrameworkMethods(t, s, `type Source struct{}
+type Destination int
+func (Source) XGo_Rcast() (Destination, bool) { return 1, true }
+type Number int
+func Number_Cast[T any](first int, tail ...T) Number { return 0 }
+type Counts []int64
+type Spread int
+func Spread_Cast__0(values ...int) Spread { return Spread(len(values)) }
+func Spread_Cast__1[T any](first int, tail ...T) Spread { return Spread(first) }
+type Packed__0[T ~string] struct{ Values []T }
+type Packed__1[A, T any] struct{ Values []T }
+func XGox_Packed_Cast__0[T ~string](values ...T) Packed__0[T] { return Packed__0[T]{values} }
+func XGox_Packed_Cast__1[A, T any](first A, values ...T) Packed__1[A, T] { return Packed__1[A, T]{values} }
+func SourcePair() (int, string) { return 1, "" }
+type Simple int
+func Simple_Cast(value int, label string) Simple { return Simple(value) }
+type Checked int
+func Checked_Cast__0(value int, label string) Checked { return Checked(value) }
+func Checked_Cast__1(value int, label string) (Checked, bool) { return Checked(value), true }
+type Tagged__0[T any] struct { Value T }
+func XGox_Tagged_Cast__0[T ~int](value T, label string) Tagged__0[T] { return Tagged__0[T]{value} }
+type InferredPair int
+func InferredPair_Cast[T any](values ...T) InferredPair { return 0 }
+`)
+			_, err := s.requestProject().TypeInfo()
+			require.ErrorContains(t, err, tt.wantError)
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			if tt.want != "" {
+				assert.Contains(t, labels, tt.want)
+			}
+			if tt.absent != "" {
+				assert.NotContains(t, labels, tt.absent)
+			}
+		})
+	}
 }
 
 func TestServerCallMemberCompletionGenericResults(t *testing.T) {
 	const declarations = `func Choose[T any](value T) T { return value }
 func ChooseText[T ~string](value T) T { return value }
+func ChooseComparable[T comparable](value T) T { return value }
+type PlainSlice []int
+type StringEntries map[string]string
+type IntEntries map[string]int
+type MarkedSlice []int
+func (MarkedSlice) Mark() {}
+type OtherMarkedSlice []int
+func (OtherMarkedSlice) Mark() {}
+func ChooseMarkedSlice[T interface{ ~[]int; Mark() }](value T) T { return value }
+func RepeatMarkedSlice[T interface{ ~[]int; Mark() }](value T) (T, T) { return value, value }
+type SendChannel chan<- int
+type ReceiveChannel <-chan int
+func RepeatBidirectional[T ~chan int](value T) (T, T) { return value, value }
+func RepeatDirectional[T ~chan<- int | ~<-chan int](value T) (T, T) { return value, value }
+func ChooseDependentSlice[S ~[]E, E any](values S, value E) (S, E) { return values, value }
+func ChooseNestedDependentSlice[S ~[]E, E any](values S, value E) ([]S, E) { return []S{values}, value }
+func SharedResultConstraint[S ~[]E, M ~map[string]E, E any](values S, entries M, element E) (S, M) { return values, entries }
+func UnionResultConstraint[S ~[]E | ~[]int, M ~map[string]E, E any](values S, entries M, element E) (S, M) { return values, entries }
+func AmbiguousResultConstraint[S ~[]K | ~[]L, M ~map[string]K, A ~[1]L, K, L any](values S, entries M, array A) (S, M, A) {
+	return values, entries, array
+}
+func TransitiveResultConstraint[S ~[]E, E ~[]F, F any](values S, inner E, element F) (S, F) { return values, element }
+type SliceLabel string
+func SliceLabel_Init(value []int) SliceLabel { return "" }
 type Wide int64
 func Wide_Init(value int) Wide { return Wide(value) }
 func (Wide) Mark() {}
@@ -421,6 +695,8 @@ func Bind[A, B any](first A, second B) B { return second }
 func BindNumber[A ~int, B any](first A, second B) int { return 0 }
 func BindSlice[A, B any](first []B, second B) B { return second }
 func BindSliceText[A any, B ~string](first []B, second B) B { return second }
+func BindScalar[A, B any](first A, second B) int { return 0 }
+func BindSequence[A, B any](first A, second []B) int { return len(second) }
 func BindVariadic[A, B any](first []B, remaining ...B) B { return first[0] }
 func BindChecked[A, B any](first A, values []B, second B) B { return second }
 func BindSlicePair[A, B, C any](first []B, second C) (B, C) { return first[0], second }
@@ -434,6 +710,11 @@ func XGox_KeepValue[A, B any](key A, value, fallback B) B { return value }
 func XGox_PartialPair[A, B, C any](key A, values []B, other C) (B, C) { return values[0], other }
 func XGox_UseText[A ~string, B any](first A, second B) int { return 0 }
 func Collect[T any](values ...T) T { return values[0] }
+func SourceNumbers() (int, int) { return 1, 2 }
+func CountPair(left, right int) int { return left + right }
+func CountVariadic[T int](values ...int) int { return len(values) }
+func CountIndexed[A any, B int](values ...int) int { return len(values) }
+func CountGeneric[A, B any](value B) int { return 0 }
 func Slice[T any](value T) []T { return []T{value} }
 func SliceText[T ~string](value T) []T { return []T{value} }
 func ExactTextSlice[T string](value T) []T { return []T{value} }
@@ -454,6 +735,11 @@ type Box[T any] struct{ Value T }
 func XGot_Box_Read[T any](box Box[T], option string) T { return box.Value }
 type OtherBox[T any] struct{ Value T }
 type EmbeddedBox[T any] struct{ Box[T] }
+type ExtraBox struct{}
+type EmbeddedPair struct{ Item; ExtraBox }
+func RepeatEmbeddedPair[T *EmbeddedPair](value T) (T, T) { return value, value }
+func EmbeddedResult[P ~*E, E EmbeddedPair](ptr P, value E) P { return ptr }
+func EmbeddedResults[P ~*E, E EmbeddedPair](ptr P, value E) (P, P) { return ptr, ptr }
 type Text string
 type SliceOf[T any] interface{ ~[]T }
 type Reader[T any] interface{ Read() T }
@@ -467,8 +753,18 @@ func ReaderSlice[T any](value T) []interface{ Read() T } { return nil }
 func KeySlice[T comparable](value T) []T { return nil }
 func RepeatMap[M ~map[K]K, K comparable](value M) []M { return nil }
 func EmbedBox[T any](value T) *EmbeddedBox[T] { return nil }
+func ReadCount(value int) (int, error) { return value, nil }
 func WithError[T any](value T) (T, error) { return value, nil }
 func WithSlice[T any](value T) (T, []T) { return value, nil }
+func WithSliceError[T any](value T) ([]T, error) { return nil, nil }
+type ErrorText string
+func (*ErrorText) Error() string { return "" }
+type ErrorOrNumber interface{ *ErrorText | int }
+func WithExactError[T ErrorOrNumber](value T) (int, T) { return 0, value }
+func RepeatWithExactError[T ErrorOrNumber](value T) (T, T) { return value, value }
+func SliceWithExactError[T ErrorOrNumber](value T) ([]T, T) { return nil, value }
+func WithPossibleError[T ~int | string](value T) (int, T) { return 0, value }
+func WithNonError[T int | string](value T) (int, T) { return 0, value }
 func TypedValue[T any](item Item, value T) T { return value }
 func TypedPointer[T any](item *Item, value T) T { return value }
 type Receiver struct{}
@@ -571,6 +867,10 @@ func XGot_Receiver_SelectMany[T any](values ...T) T { return values[0] }
 			wantError: "undefined: missing", present: "bind",
 		},
 		{
+			name: "IncompatiblePartiallyIndexedOperand", source: "var n int\nn = f.|BindSca[int](1, 2)",
+			wantError: "undefined: f.BindSca", present: "bindScalar", absent: []string{"bindSequence"},
+		},
+		{
 			name: "UnknownIndexedSelector", source: "var item f.Item\nvar n int\nn = f.|Bind[string](\"first\", item.Missing)",
 			wantError: "item.Missing undefined", present: "bind",
 		},
@@ -629,6 +929,14 @@ func XGot_Receiver_SelectMany[T any](values ...T) T { return values[0] }
 		{
 			name: "DependentIndexedConstraint", source: "var n int\nn = f.|BindDependent[[]int]([]int{1}, missing)",
 			wantError: "undefined: missing", present: "bindDependent",
+		},
+		{
+			name: "EmptyIndexedDependentResult", source: "var n int\nn = f.|BindDep[[]int]()",
+			wantError: "undefined: f.BindDep", present: "bindDependent",
+		},
+		{
+			name: "WrongEmptyIndexedDependentResult", source: "var label string\nlabel = f.|BindDep[[]int]()",
+			wantError: "undefined: f.BindDep", absent: []string{"bindDependent"},
 		},
 		{
 			name:      "ConflictingWrittenTypeArguments",
@@ -705,6 +1013,54 @@ func XGot_Receiver_SelectMany[T any](values ...T) T { return values[0] }
 			wantError: "undefined: missing", present: "withError", absent: []string{"withSlice"},
 		},
 		{
+			name: "ConstrainedTrailingResult", source: "var n int\nn = f.|WithExactError(missing)!",
+			wantError: "undefined: missing", present: "withExactError", absent: []string{"withNonError", "repeatWithExactError"},
+		},
+		{
+			name: "ApproximateTrailingResult", source: "var n int\nn = f.|WithExactError(missing)!",
+			wantError: "undefined: missing", present: "withPossibleError", absent: []string{"withNonError"},
+		},
+		{
+			name: "WrappedResultArgument", source: "func consume(int) {}\nconsume(f.|WithExactError(missing)!)",
+			wantError: "undefined: missing", present: "withExactError", absent: []string{"repeatWithExactError"},
+		},
+		{
+			name: "WrappedNestedResultType", source: "var values []int\nvalues = f.|SliceWithExactError(missing)!",
+			wantError: "undefined: missing", absent: []string{"sliceWithExactError"},
+		},
+		{
+			name: "WrappedCompatibleResultType", source: "var value *f.ErrorText\nvalue = f.|RepeatWithExactError(missing)!",
+			wantError: "undefined: missing", present: "repeatWithExactError",
+		},
+		{
+			name: "IncompatibleWrapDefault", source: "var n int\nn = f.|WithError(missing)?: \"fallback\"",
+			wantError: "undefined: missing", absent: []string{"withError"},
+		},
+		{
+			name: "UnresolvedWrapDefault", source: "var n int\nn = f.|WithError(missing)?: fallback",
+			wantError: "undefined: missing", present: "withError",
+		},
+		{
+			name: "WrongDefaultWithUnresolvedCallee", source: "var n int\nn = f.|ReadCou(1)?: \"fallback\"",
+			wantError: "undefined: f.ReadCou", absent: []string{"readCount"},
+		},
+		{
+			name: "ValidDefaultWithUnresolvedCallee", source: "var n int\nn = f.|ReadCou(1)?: 2",
+			wantError: "undefined: f.ReadCou", present: "readCount",
+		},
+		{
+			name: "IncompatibleNestedWrapDefault", source: "var values []int\nvalues = f.|WithSliceError(missing)?: [\"fallback\"]",
+			wantError: "undefined: missing", absent: []string{"withSliceError"},
+		},
+		{
+			name: "MultiValueWrapDefault", source: "var value int\nvalue = f.|WithError(missing)?: f.SourceNumbers()",
+			wantError: "undefined: missing", absent: []string{"withError"},
+		},
+		{
+			name: "CompatibleNestedWrapDefault", source: "var values []int\nvalues = f.|WithSliceError(missing)?: [1]",
+			wantError: "undefined: missing", present: "withSliceError",
+		},
+		{
 			name: "UnknownEllipsisArgument", source: "var n int\nn = f.|Collect(missing...)",
 			wantError: "undefined: missing", present: "collect", absent: []string{"choose", "pair"},
 		},
@@ -743,6 +1099,112 @@ func XGot_Receiver_SelectMany[T any](values ...T) T { return values[0] }
 		{
 			name: "RepeatedResultType", source: "func use(int, int) {}\nuse(f.|Repeat(missing))",
 			wantError: "undefined: missing", present: "repeat", absent: []string{"pair", "pairWithFlag"},
+		},
+		{
+			name: "IncompatibleWholeResultConstraint", source: "var values []int\nvalues = f.|Choose(missing)",
+			wantError: "undefined: missing", present: "chooseMarkedSlice", absent: []string{"chooseText", "chooseComparable"},
+		},
+		{
+			name: "NamedWholeResult", source: "var values f.PlainSlice\nvalues = f.|Choose(missing)",
+			wantError: "undefined: missing", present: "choose", absent: []string{"chooseMarkedSlice"},
+		},
+		{
+			name: "DistinctNamedWholeResults", source: "func use(f.MarkedSlice, f.OtherMarkedSlice) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeat", absent: []string{"repeatMarkedSlice"},
+		},
+		{
+			name: "NamedAndUnnamedWholeResults", source: "func use(f.MarkedSlice, []int) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeatMarkedSlice",
+		},
+		{
+			name: "ConflictingWholeResults", source: "func use([]int, []string) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", absent: []string{"repeat"},
+		},
+		{
+			name: "SharedWholeResults", source: "func use([]int, []int) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeat",
+		},
+		{
+			name: "WholeResultWithInterface", source: "func use([]int, interface{ Mark() }) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeat",
+		},
+		{
+			name: "WholeResultWithInitializer", source: "func use(f.SliceLabel, []int) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeat",
+		},
+		{
+			name: "WholeResultsWithEmbeddedPointers", source: "func use(*f.Item, *f.ExtraBox) {}\nuse(f.|RepeatEmbeddedPair(missing))",
+			wantError: "undefined: missing", present: "repeatEmbeddedPair",
+		},
+		{
+			name: "DependentEmbeddedPointer", source: "var item *f.Item\nitem = f.|EmbeddedResult(missing, missing)",
+			wantError: "undefined: missing", present: "embeddedResult",
+		},
+		{
+			name: "DependentEmbeddedPointers", source: "func use(*f.Item, *f.ExtraBox) {}\nuse(f.|EmbeddedResults(missing, missing))",
+			wantError: "undefined: missing", present: "embeddedResults",
+		},
+		{
+			name: "WholeChannelResults", source: "func use(chan<- int, <-chan int) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeatBidirectional", absent: []string{"repeatDirectional"},
+		},
+		{
+			name: "NamedChannelResults", source: "func use(f.SendChannel, f.ReceiveChannel) {}\nuse(f.|Repeat(missing))",
+			wantError: "undefined: missing", present: "repeatBidirectional", absent: []string{"repeatDirectional"},
+		},
+		{
+			name: "DependentWholeResultConstraint", source: "func use([]int, string) {}\nuse(f.|ChooseDependentSlice(missing, missing))",
+			wantError: "undefined: missing", absent: []string{"chooseDependentSlice"},
+		},
+		{
+			name: "ConflictingDependentSlices", source: "func use([][]int, []string) {}\nuse(f.|ChooseDependentSlice(missing, missing))",
+			wantError: "undefined: missing", absent: []string{"chooseDependentSlice"},
+		},
+		{
+			name: "CompatibleDependentSlices", source: "func use([][]int, []int) {}\nuse(f.|ChooseDependentSlice(missing, missing))",
+			wantError: "undefined: missing", present: "chooseDependentSlice",
+		},
+		{
+			name: "ConflictingNestedDependentSlices", source: "func use([][][]int, []string) {}\nuse(f.|ChooseNestedDependentSlice(missing, missing))",
+			wantError: "undefined: missing", absent: []string{"chooseNestedDependentSlice"},
+		},
+		{
+			name:      "ConflictingSharedResultConstraint",
+			source:    "func use([]int, map[string]string) {}\nuse(f.|UnionResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", present: "unionResultConstraint", absent: []string{"sharedResultConstraint"},
+		},
+		{
+			name:      "CompatibleSharedResultConstraint",
+			source:    "func use([]int, map[string]int) {}\nuse(f.|SharedResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", present: "sharedResultConstraint",
+		},
+		{
+			name:      "ConflictingNamedResultConstraints",
+			source:    "func use(f.PlainSlice, f.StringEntries) {}\nuse(f.|SharedResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", absent: []string{"sharedResultConstraint"},
+		},
+		{
+			name:      "CompatibleNamedResultConstraints",
+			source:    "func use(f.PlainSlice, f.IntEntries) {}\nuse(f.|SharedResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", present: "sharedResultConstraint",
+		},
+		{
+			name:      "ConflictingUnionResultConstraint",
+			source:    "func use([]int, map[string]string, [1]bool) {}\nuse(f.|AmbiguousResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", absent: []string{"ambiguousResultConstraint"},
+		},
+		{
+			name:      "CompatibleUnionResultConstraint",
+			source:    "func use([]int, map[string]string, [1]int) {}\nuse(f.|AmbiguousResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", present: "ambiguousResultConstraint",
+		},
+		{
+			name: "TransitiveResultConstraint", source: "func use([][][]int, []string) {}\nuse(f.|TransitiveResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", absent: []string{"transitiveResultConstraint"},
+		},
+		{
+			name: "CompatibleTransitiveResultConstraint", source: "func use([][][]int, []int) {}\nuse(f.|TransitiveResultConstraint(missing, missing, missing))",
+			wantError: "undefined: missing", present: "transitiveResultConstraint",
 		},
 		{
 			name: "SharedDirectAndNestedResult", source: "func use([]int, [][]int) {}\nuse(f.|WithSlice(missing))",
@@ -840,6 +1302,16 @@ func XGot_Receiver_SelectMany[T any](values ...T) T { return values[0] }
 			name: "SingleResultArityOnly", source: "_ = f.|Choose(1)",
 			present: "chooseText", absent: []string{"pair"},
 		},
+		{
+			name: "MultiValueOperand", source: `var n int
+n = f.CountVariadic(f.SourceNumbers())
+n = f.|CountPair(f.SourceNumbers())`,
+			present: "countVariadic", absent: []string{"collect"},
+		},
+		{
+			name: "MultiValueOperandWithPartialTypeArguments", source: "var n int\nn = f.|CountIndexed[int](f.SourceNumbers())",
+			present: "countIndexed", absent: []string{"countGeneric"},
+		},
 		{name: "WrittenLiteralValue", source: "var n int\nn = f.|TypedValue(f.Item{}, 1)", present: "typedPointer"},
 		{name: "WrittenLiteralPointer", source: "var n int\nn = f.|TypedPointer(f.Item{}, 1)", present: "typedValue"},
 	} {
@@ -879,6 +1351,9 @@ func Text(value string) string { return value }
 func PickItem(value Item) int { return 0 }
 func FirstItem(value Item) string { return "" }
 func SecondItem(value *Item) int { return 0 }
+func TextItemPair(value Item) (int, int) { return 0, 0 }
+func PointerItemPair(value *Item) (int, string) { return 0, "" }
+const XGoo_ItemPair = "SecondItem,TextItemPair,PointerItemPair"
 const XGoo_Reorder = "First,Second,FirstItem,SecondItem"
 const XGoo_Alternative = "Text,Second,SecondItem"
 func (Item) Pick(value int) int { return value }
@@ -887,21 +1362,488 @@ func (Item) Second(value int) int { return value }
 func (Item) Text(value string) string { return value }
 const XGoo_Item_Reorder = ".First,.Second"
 const XGoo_Item_Alternative = ".Text,.Second"
+func (Item) FirstSlice(value []int) string { return "" }
+func (Item) SecondSlice(value []int) int { return len(value) }
+const XGoo_Item_Slices = ".FirstSlice,.SecondSlice"
+type NumberOptions struct { Count int }
+type TextOptions struct { Label string }
+type ByteOptions struct { Count byte }
+func PickOptions(value NumberOptions) int { return value.Count }
+func OptionsWithKey(key int, value NumberOptions) int { return key }
+func GenericByteOptions[T any](key T, value ByteOptions) T { return key }
+func FirstOptions(value NumberOptions) string { return "" }
+func SecondOptions(value NumberOptions) int { return value.Count }
+func TextOptionsOnly(value TextOptions) string { return value.Label }
+const XGoo_Options = "FirstOptions,SecondOptions"
+const XGoo_MixedOptions = "TextOptionsOnly,SecondOptions"
+const XGoo_OrderedOptions = "TextOptionsOnly,FirstOptions,SecondOptions"
+const XGoo_OptionsAfterVariadic = "FirstVariadicSlice,FirstOptions,SecondOptions"
+func FirstItemOptions(item *Item, value NumberOptions) string { return "" }
+func SecondItemOptions(item Item, value NumberOptions) int { return value.Count }
+const XGoo_ItemOptions = "FirstItemOptions,SecondItemOptions"
+func FirstPointerOptions(value *NumberOptions) string { return "" }
+func SecondPointerOptions(value *NumberOptions) int { return value.Count }
+const XGoo_PointerOptions = "FirstPointerOptions,SecondPointerOptions"
+type AliasOptionsPointer = *NumberOptions
+type DefinedOptionsPointer *NumberOptions
+func AliasOptionsLayout(values []int8, options AliasOptionsPointer) int { return len(values) }
+func DefinedPointerOptionsLayout(values []int8, options DefinedOptionsPointer) int { return len(values) }
+func StructOptionsLayout(values []int, options NumberOptions) int { return options.Count }
+func MapOptionsLayout(values any, options map[string]int) string { return "" }
+const XGoo_AliasPointerOptions = "AliasOptionsLayout,StructOptionsLayout,MapOptionsLayout"
+const XGoo_DefinedPointerOptions = "DefinedPointerOptionsLayout,StructOptionsLayout,MapOptionsLayout"
+func FirstMap(value map[string]int) string { return "" }
+func SecondMap(value map[string]int) int { return len(value) }
+func MapWithKey(key int, value map[string]int) int { return key }
+func GenericByteMap[T any](key T, value map[string]byte) T { return key }
+func PointerMapOnly(value *map[string]int) string { return "" }
+const XGoo_Maps = "FirstMap,SecondMap"
+const XGoo_MixedMaps = "PointerMapOnly,SecondMap"
+type WideKey struct { X_0 int64; X_1 int64 }
+type NarrowKey struct { X_0 int; X_1 int }
+func WideKeyMap(value map[WideKey]int) string { return "" }
+func NarrowKeyMap(value map[NarrowKey]int) int { return len(value) }
+const XGoo_MapKeys = "WideKeyMap,NarrowKeyMap"
+func FirstByteMap(value map[string]byte) string { return "" }
+const XGoo_CheckedMap = "FirstByteMap,FirstMap,SecondMap"
+const XGoo_IntegerMaps = "FirstByteMap,SecondMap"
+func FirstFloatMap(value map[string]float64) string { return "" }
+func SecondFloatMap(value map[string]float64) int { return len(value) }
+const XGoo_FloatMap = "FirstMap,FirstFloatMap,SecondFloatMap"
+func FirstListMap(value map[string][]int) string { return "" }
+func SecondListMap(value map[string][]int) int { return len(value) }
+const XGoo_ListMaps = "FirstListMap,SecondListMap"
+func FirstVariadicOptions(options NumberOptions, values ...int) string { return "" }
+func SecondVariadicOptions(options NumberOptions, values ...int) int { return options.Count }
+const XGoo_VariadicOptions = "FirstVariadicOptions,SecondVariadicOptions"
+func PickSlice(value []int) int { return len(value) }
+func FirstSlice(value []int) string { return "" }
+func SecondSlice(value []int) int { return len(value) }
+func FirstTextSlice(value []string) string { return "" }
+const XGoo_Slices = "FirstSlice,SecondSlice"
+const XGoo_OrderedSlices = "FirstTextSlice,FirstSlice,SecondSlice"
+func FirstSliceWithKey(values []int, key string) string { return key }
+func SecondSliceWithKey(values []int, key int) string { return "" }
+func ThirdSliceWithKey(values []int, key int) int { return key }
+const XGoo_SliceWithKey = "FirstSliceWithKey,SecondSliceWithKey,ThirdSliceWithKey"
+type SliceTuple struct { X_0 []int; X_1 int }
+func FirstSliceTuple(value SliceTuple) string { return "" }
+func SecondSliceTuple(value SliceTuple) int { return value.X_1 }
+const XGoo_PackedSlice = "FirstSliceTuple,SecondSliceTuple,ThirdSliceWithKey"
+type IntTuple struct { X_0 int; X_1 string }
+type WideTuple struct { X_0 int64; X_1 string }
+type ByteTuple struct { X_0 byte; X_1 string }
+func PackInt(value IntTuple) int { return value.X_0 }
+func PackWide(value WideTuple) int { return int(value.X_0) }
+func PackByte(value ByteTuple) int { return int(value.X_0) }
+func (Item) PackInt(value IntTuple) int { return value.X_0 }
+func (Item) PackWide(value WideTuple) int { return int(value.X_0) }
+type NamedNumber int
+func PackNamedNumber(key int, value NamedNumber) string { return "" }
+func PackIntWithKey(key int, value IntTuple) int { return value.X_0 }
+func GenericByteTuple[T any](key T, value ByteTuple) T { return key }
+const XGoo_TupleAfterNamedNumber = "PackNamedNumber,PackIntWithKey"
+func SourcePair() (int, bool) { return 1, true }
+func FirstPairArgs(value int, ok bool) string { return "" }
+func SecondPairArgs(value int, ok bool) int { return value }
+const XGoo_PairArgs = "FirstPairArgs,SecondPairArgs"
+func TextSlice[T ~string](values []T) string { return "" }
+func GenericSliceValue[T any](values []T) T { return values[0] }
+const XGoo_GenericOrIntSlice = "TextSlice,SecondSlice"
+func GenericSlicePair[T ~int](values []int, key T) (T, string) { return key, "" }
+const XGoo_SlicePairWithKey = "FirstSliceWithKey,GenericSlicePair"
+func GenericByteSlice[T any](values []byte, key T) T { return key }
+func GenericByteSlicePair[T any](values []byte, key T) (T, string) { return key, "" }
+func IntSliceText[T ~int](values []T) string { return "" }
+const XGoo_GenericTextSlice = "IntSliceText,SecondSlice"
+func InferredKeySlice[T any](values []int, key T) []T { return []T{key} }
+const XGoo_InferredSliceWithKey = "FirstSliceWithKey,InferredKeySlice,ThirdSliceWithKey"
+func FirstVariadicSlice(values ...int) string { return "" }
+func SecondVariadicSlice(values ...int) int { return len(values) }
+func VariadicSlicePair(values ...int) (int, string) { return len(values), "" }
+const XGoo_VariadicSlice = "FirstVariadicSlice,SecondVariadicSlice"
+const XGoo_SpreadSlices = "FirstSlice,SecondVariadicSlice"
+func WideVariadic(values ...int64) int { return len(values) }
+func WideText(values []int64) string { return "" }
+const XGoo_WideLayout = "WideVariadic,WideText,SecondSlice"
+func NestedVariadic(values ...[]int) int { return len(values) }
+func GenericVariadic[T any](first T, rest ...T) T { return first }
+func GenericTwoFixed[T any](first, second T, rest ...T) T { return first }
+func GenericFixedTail[T any](first, second T, rest ...int) T { return first }
+func SpreadTwo(value int, rest ...int) int { return value }
+func SpreadThree(value, key int, rest ...int) int { return key }
+const XGoo_InvalidSpreadOrder = "GenericVariadic,SecondVariadicSlice"
+const XGoo_ValidSpreadOrder = "SecondVariadicSlice,GenericVariadic"
+const XGoo_InvalidSpreadPair = "GenericVariadic,VariadicSlicePair"
+const XGoo_ValidSpreadPair = "VariadicSlicePair,GenericVariadic"
+const XGoo_SpreadAfterArityMismatch = "GenericTwoFixed,SecondVariadicSlice"
+const XGoo_TwoAfterGeneric = "GenericFixedTail,SpreadTwo"
+const XGoo_InvalidTwoAfterGeneric = "GenericTwoFixed,SpreadTwo"
+const XGoo_ThreeAfterGeneric = "GenericVariadic,SpreadThree"
+func ThreeValues(a, b, c int) int { return a }
+func FirstClosure(__xgo_autoclosure_value func() []string) string { return "" }
+const XGoo_SliceOrClosure = "FirstClosure,SecondSlice"
+func CountSlice(value []int) (int, int) { return len(value), 0 }
+func PairSlice(value []int) (int, string) { return len(value), "" }
+const XGoo_SlicePairs = "FirstSlice,CountSlice,PairSlice"
+const XGoo_MixedSlicePairs = "FirstTextSlice,PairSlice"
+type IntSlice = []int
+func AliasSlice(value IntSlice) string { return "" }
+const XGoo_AliasSlicePairs = "AliasSlice,PairSlice"
+func PickPair(value int) (int, string) { return value, "" }
+func PickError(value int) (int, error) { return value, nil }
+const XGoo_Pairs = "Second,PickPair"
+const XGoo_Errors = "Second,PickError"
 `
 	for _, tt := range []struct {
 		name, source, wantError string
-		wantReorder             bool
+		present, absent         string
+		wantTypeCheckFailure    bool
 	}{
-		{name: "Package", source: "n = f.|Pick(1)"},
-		{name: "IncompleteName", source: "n = f.|Pic(1)", wantError: "undefined: f.Pic"},
-		{name: "UnknownArgument", source: "n = f.|Pick(missing)", wantError: "undefined: missing", wantReorder: true},
-		{name: "TypedCompositeOperand", source: "n = f.|PickItem(f.Item{})"},
-		{name: "Method", source: "var item f.Item\nn = item.|pick(1)"},
-		{name: "MethodExpression", source: "var item f.Item\nn = f.Item.|Pick(item, 1)"},
+		{name: "Package", source: "n = f.|Pick(1)", present: "alternative", absent: "reorder"},
+		{name: "IncompleteName", source: "n = f.|Pic(1)", wantError: "undefined: f.Pic", present: "alternative", absent: "reorder"},
+		{name: "UnknownArgument", source: "n = f.|Pick(missing)", wantError: "undefined: missing", present: "reorder"},
+		{name: "TypedCompositeOperand", source: "n = f.|PickItem(f.Item{})", present: "alternative", absent: "reorder"},
+		{
+			name: "TypedCompositeAndResultArity", source: "var label string\nn, label = f.|PointerItemPair(f.Item{})",
+			present: "itemPair",
+		},
+		{name: "Method", source: "var item f.Item\nn = item.|pick(1)", present: "alternative", absent: "reorder"},
+		{name: "MethodExpression", source: "var item f.Item\nn = f.Item.|Pick(item, 1)", present: "second", absent: "alternative"},
+		{name: "MethodSlice", source: "var item f.Item\nn = item.|secondSlice([1])", present: "secondSlice", absent: "slices"},
+		{name: "MethodExpressionSlice", source: "var item f.Item\nn = f.Item.|SecondSlice(item, [1])", present: "secondSlice", absent: "slices"},
+		{name: "ImplicitStruct", source: "n = f.|PickOptions({Count: 1})", present: "mixedOptions", absent: "options"},
+		{
+			name: "GenericStructLiteral", source: "n = f.GenericByteOptions(2, {Count: 1})\nn = f.|OptionsWithKey(2, {Count: 1})",
+			present: "genericByteOptions",
+		},
+		{
+			name: "GenericStructLiteralOverflow", source: "n = f.|OptionsWithKe(2, {Count: 256})",
+			wantError: "undefined: f.OptionsWithKe", present: "optionsWithKey", absent: "genericByteOptions",
+		},
+		{name: "ImplicitStructAfterRejectedLowering", source: "n = f.|PickOptions({Count: 1})", present: "mixedOptions", absent: "orderedOptions"},
+		{name: "ImplicitEmptyMap", source: "n = f.|SecondMap({})", present: "secondMap", absent: "slices"},
+		{
+			name: "GenericMapLiteralOverflow", source: "n = f.GenericByteMap(2, {\"count\": 1})\nn = f.|MapWithKey(2, {\"count\": 256})",
+			present: "mapWithKey", absent: "genericByteMap",
+		},
+		{name: "TupleMapKey", source: "n = f.mapKeys({(1, 2): 1})\nn = f.|NarrowKeyMap({(1, 2): 1})", present: "mapKeys"},
+		{name: "ElidedCompositeMapKey", source: "n = f.|NarrowKeyMap({{X_0: 1, X_1: 2}: 1})", present: "narrowKeyMap", absent: "mapKeys"},
+		{
+			name: "ImplicitStructWithUnknownFieldValue", source: "n = f.|PickOptions({Count: missing})",
+			wantError: "undefined: missing", present: "options",
+		},
+		{name: "Keyword", source: "n = f.|PickOptions(count = 1)", present: "mixedOptions", absent: "options"},
+		{
+			name: "GenericKeywordOverflow", source: "n = f.|OptionsWithKey(2, count = 256)",
+			present: "optionsWithKey", absent: "genericByteOptions",
+		},
+		{name: "KeywordAfterRejectedLowering", source: "n = f.|PickOptions(count = 1)", present: "mixedOptions", absent: "orderedOptions"},
+		{name: "KeywordAfterVariadic", source: "n = f.|PickOptions(count = 1)", present: "pickOptions", absent: "optionsAfterVariadic"},
+		{
+			name: "KeywordWithTypedComposite", source: "n = f.|SecondItemOptions(f.Item{}, count = 1)",
+			present: "secondItemOptions", absent: "itemOptions",
+		},
+		{name: "PointerKeyword", source: "n = f.|SecondPointerOptions(count = 1)", present: "secondPointerOptions", absent: "pointerOptions"},
+		{
+			name: "PointerAliasKeyword", source: "n = f.aliasPointerOptions([1], count = 1)\nn = f.|StructOptionsLayout([1], count = 1)",
+			present: "aliasPointerOptions",
+		},
+		{
+			name: "DefinedPointerKeyword", source: "n = f.definedPointerOptions([1], count = 1)\nn = f.|StructOptionsLayout([1], count = 1)",
+			present: "definedPointerOptions",
+		},
+		{name: "MapKeyword", source: "n = f.|SecondMap(count = 1)", present: "mixedMaps", absent: "maps"},
+		{name: "MapKeywordConstant", source: "n = f.|SecondMap(count = 256)", present: "secondMap", absent: "checkedMap"},
+		{name: "MapKeywordFloat", source: "n = f.|SecondFloatMap(count = 1.0)", present: "secondFloatMap", absent: "floatMap"},
+		{name: "RejectedMapKeyword", source: "n = f.|SecondFloatMap(count = 1.0)", present: "secondFloatMap", absent: "integerMaps"},
+		{name: "SliceAsKeywordValue", source: "n = f.|SecondListMap(items = [1])", present: "secondListMap", absent: "listMaps"},
+		{
+			name: "NestedTypedLiteral", source: `n = f.|Missing(map[string][]int{"items": {1, 2}})`,
+			wantError: "undefined: f.Missing", present: "secondListMap", absent: "listMaps",
+		},
+		{
+			name: "NestedXGoLiteral", source: `n = f.|Missing(map[string][]int{"items": [1, 2]})`,
+			wantError: "undefined: f.Missing", present: "secondListMap", absent: "listMaps",
+		},
+		{name: "VariadicKeyword", source: "n = f.|SecondVariadicOptions(2, count = 1)", present: "secondVariadicOptions", absent: "variadicOptions"},
+		{
+			name: "KeywordWithIncompleteName", source: "n = f.|PickOpt(count = 1)",
+			wantError: "undefined: f.PickOpt", present: "pickOptions", absent: "options",
+		},
+		{
+			name: "KeywordWithUnknownValue", source: "n = f.|PickOptions(count = missing)",
+			wantError: "undefined: missing", present: "options",
+		},
+		{
+			name: "MapKeywordWithUnknownValue", source: "n = f.|SecondMap(count = missing)",
+			wantError: "undefined: missing", present: "secondMap",
+		},
+		{
+			name: "RepeatedKeyword", source: "n = f.|PickOptions(count = 1, Count = 2)",
+			present: "options",
+		},
+		{name: "SliceLiteral", source: "n = f.|PickSlice([1])", present: "pickSlice", absent: "slices"},
+		{name: "ParenthesizedSlice", source: "n = f.|PickSlice(([1]))", present: "pickSlice", absent: "slices"},
+		{name: "SliceAfterRejectedLowering", source: "n = f.|PickSlice([1])", present: "pickSlice", absent: "orderedSlices"},
+		{name: "SliceSharedLowering", source: "n = f.|ThirdSliceWithKey([1], 2)", present: "thirdSliceWithKey", absent: "sliceWithKey"},
+		{name: "SliceInExpandedTuple", source: "n = f.|ThirdSliceWithKey(([1], 2))", present: "thirdSliceWithKey", absent: "sliceWithKey"},
+		{name: "SliceInPackedTuple", source: "n = f.|SecondSliceTuple(([1], 2))", present: "secondSliceTuple", absent: "packedSlice"},
+		{
+			name: "PackedTupleAlternative", source: "n = f.packWide((256, \"text\"))\nn = f.|packInt((256, \"text\"))",
+			present: "packWide", absent: "packByte",
+		},
+		{
+			name: "GenericPackedTupleOverflow", source: "n = f.GenericByteTuple(2, (1, \"text\"))\nn = f.|PackIntWithKey(2, (256, \"text\"))",
+			present: "packIntWithKey", absent: "genericByteTuple",
+		},
+		{
+			name: "PackedTupleMethodExpression", source: "var item f.Item\nn = f.Item.|PackInt(item, (256, \"text\"))",
+			present: "packWide",
+		},
+		{
+			name: "TupleAfterNamedNonStruct", source: "n = f.tupleAfterNamedNumber(1, (2, \"text\"))\nn = f.|packIntWithKey(1, (2, \"text\"))",
+			present: "tupleAfterNamedNumber",
+		},
+		{name: "MultiValueArgumentInExpandedTuple", source: "n = f.|SecondPairArgs((f.SourcePair()...))", present: "secondPairArgs", absent: "pairArgs"},
+		{
+			name: "SliceWithMissingArgument", source: "n = f.|SliceW([1])",
+			wantError: "undefined: f.SliceW", present: "sliceWithKey",
+		},
+		{name: "GenericSliceLowering", source: "n = f.|PickSlice([1])", present: "genericOrIntSlice"},
+		{name: "GenericSliceFirst", source: "n = f.|PickSlice([1])", present: "pickSlice", absent: "genericTextSlice"},
+		{
+			name: "GenericSliceInferredResult", source: "n = f.|ThirdSliceWithKey([1], 2)",
+			present: "thirdSliceWithKey", absent: "inferredSliceWithKey",
+		},
+		{
+			name: "GenericSlicePairSelection", source: "var label string\nn, label = f.|GenericSlicePair([1], 2)",
+			present: "slicePairWithKey",
+		},
+		{
+			name: "GenericSliceLiteralWithIncompleteCallee", source: "n = f.GenericByteSlice([1], 2)\nn = f.|ThirdSliceWithKe([1], 2)",
+			wantError: "undefined: f.ThirdSliceWithKe", present: "genericByteSlice",
+		},
+		{
+			name: "GenericSliceLiteralWithIncompleteOperand", source: "n = f.|ThirdSliceWithKey([1], missing)",
+			wantError: "undefined: missing", present: "genericByteSlice",
+		},
+		{
+			name: "GenericSliceLiteralPair", source: "var label string\nn, label = f.|GenericSlicePair([1], 2)",
+			present: "genericByteSlicePair", absent: "genericByteSlice",
+		},
+		{name: "VariadicSlice", source: "n = f.|SecondVariadicSlice([1]...)", present: "secondVariadicSlice", absent: "variadicSlice"},
+		{
+			name: "CallEllipsis", source: "n = f.|SecondVariadicSlice([1]...)",
+			present: "spreadSlices", absent: "invalidSpreadOrder",
+		},
+		{name: "SpreadBeforeGenericArityMismatch", source: "n = f.|SecondVariadicSlice([1]...)", present: "validSpreadOrder"},
+		{
+			name: "SpreadVariable", source: `var values []int
+n = f.validSpreadOrder(values...)
+n = f.|SecondVariadicSlice(values...)`,
+			present: "validSpreadOrder", absent: "invalidSpreadOrder",
+		},
+		{
+			name: "SpreadVariablePair", source: `var values []int
+var label string
+n, label = f.validSpreadPair(values...)
+n, label = f.|VariadicSlicePair(values...)`,
+			present: "validSpreadPair", absent: "invalidSpreadPair",
+		},
+		{
+			name: "SpreadAfterGenericArityMismatch", source: "n = f.spreadAfterArityMismatch([1]...)\nn = f.|SecondVariadicSlice([1]...)",
+			present: "spreadAfterArityMismatch",
+		},
+		{
+			name: "ShortSpreadAfterInference", source: `var value int
+var values []int
+n = f.twoAfterGeneric(value, values...)
+n = f.|SpreadTwo(value, values...)`,
+			present: "twoAfterGeneric", absent: "invalidTwoAfterGeneric",
+		},
+		{
+			name: "LongSpreadAfterInference", source: `var value, key int
+var values []int
+n = f.threeAfterGeneric(value, key, values...)
+n = f.|SpreadThree(value, key, values...)`,
+			present: "threeAfterGeneric",
+		},
+		{
+			name: "LongSpreadWithUntypedArguments", source: `var values []int
+n = f.threeAfterGeneric(1, 2, values...)
+n = f.|SpreadThree(1, 2, values...)`,
+			wantTypeCheckFailure: true, present: "spreadThree", absent: "threeAfterGeneric",
+		},
+		{name: "TupleEllipsis", source: "n = f.|PickSlice(([1]...))", present: "pickSlice", absent: "spreadSlices"},
+		{name: "FixedAlternativeWithTupleEllipsis", source: "n = f.|PickSlice(([1]...))", present: "secondSlice"},
+		{name: "GenericAlternativeWithTupleEllipsis", source: "n = f.|PickSlice(([1]...))", present: "genericSliceValue"},
+		{name: "ContextualTupleEllipsis", source: "n = f.|PickSlice(([1]...))", present: "pickSlice", absent: "wideLayout"},
+		{name: "UnspreadVariadicSlice", source: "n = f.|PickSlice(([1]...))", present: "pickSlice", absent: "secondVariadicSlice"},
+		{name: "InvalidVariadicTupleLiteral", source: "n = f.|PickSlice(([1]...))", present: "pickSlice", absent: "nestedVariadic"},
+		{name: "VariadicTupleValues", source: "n = f.|ThreeValues((1, 2, 3 ...))", present: "secondVariadicSlice"},
+		{name: "GenericVariadicTupleValues", source: "n = f.|ThreeValues((1, 2, 3 ...))", present: "genericVariadic"},
+		{
+			name: "IncompleteVariadicTupleValues", source: "n = f.|ThreeValues((1, missing, 3 ...))",
+			wantError: "undefined: missing", present: "genericVariadic",
+		},
+		{name: "SliceOrClosure", source: "n = f.|PickSlice([1])", present: "sliceOrClosure"},
+		{name: "SliceAndResultArity", source: "var label string\nn, label = f.|PairSlice([1])", present: "mixedSlicePairs", absent: "slicePairs"},
+		{name: "SliceAliasAndResultArity", source: "var label string\nn, label = f.|PairSlice([1])", present: "aliasSlicePairs"},
+		{
+			name: "SliceLiteralWithIncompleteName", source: "n = f.|PickSli([1])",
+			wantError: "undefined: f.PickSli", present: "pickSlice", absent: "slices",
+		},
+		{
+			name: "SliceLiteralWithUnknownElement", source: "n = f.|PickSlice([missing])",
+			wantError: "undefined: missing", present: "slices",
+		},
+		{name: "Assignment", source: "var label string\nn, label = (f.|PickPair(1))", present: "pairs", absent: "errors"},
+		{name: "ShortDeclaration", source: "count, label := f.|PickPair(1)\n_, _ = count, label", present: "pairs"},
+		{name: "Declaration", source: "var count, label = f.|PickPair(1)", present: "pairs"},
+		{name: "Return", source: "func pick() (int, string) { return f.|PickPair(1) }", present: "pickPair", absent: "pairs"},
+		{name: "ErrorWrap", source: "n = f.|PickError(1)!", present: "errors", absent: "pairs"},
+		{
+			name: "ErrorWrapInReturn", source: "func pick() int { return f.|PickError(1)! }",
+			present: "pickError", absent: "errors",
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			const filename = "main.xgo"
 			source, pos := typeDisplayTestSource(t, "import f \"example.com/framework\"\nvar n int\n"+tt.source+"\n")
+			s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			setImportTestFrameworkMethods(t, s, declarations)
+			switch {
+			case tt.wantError != "":
+				_, err := s.requestProject().TypeInfo()
+				require.ErrorContains(t, err, tt.wantError)
+			case tt.wantTypeCheckFailure:
+				_, err := s.requestProject().TypeInfo()
+				require.Error(t, err)
+			default:
+				requireNoDiagnostics(t, s)
+			}
+
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			assert.Contains(t, labels, tt.present)
+			if tt.absent != "" {
+				assert.NotContains(t, labels, tt.absent)
+			}
+		})
+	}
+}
+
+func TestServerCallMemberCompletionTypeOperands(t *testing.T) {
+	const declarations = `import "reflect"
+
+type Worker struct{}
+type Key int
+
+func (Worker) Pick(typ reflect.Type, values []int) int { return len(values) }
+func (Worker) Text(typ reflect.Type, values []int) string { return "" }
+func (Worker) TextSlice(typ reflect.Type, values []string) string { return "" }
+func (Worker) StringOnly(typ string, values []int) string { return "" }
+func (Worker).Choice = ((Worker).Text; (Worker).Pick)
+func (Worker).Alternative = ((Worker).TextSlice; (Worker).Pick)
+func (Worker).Broken = ((Worker).StringOnly; (Worker).Pick)
+
+var worker Worker
+var count int
+var label string
+`
+	for _, tt := range []struct {
+		name, source, wantError string
+		present, absent         string
+		wantTypeCheckFailure    bool
+	}{
+		{
+			name: "OverloadOrder", source: `label = worker.choice(Key, [1])
+count = worker.alternative(Key, [1])
+count = worker.|Pick(Key, [1])`,
+			present: "Alternative", absent: "Choice",
+		},
+		{
+			name: "IncompleteCallee", source: "count = worker.|Pic(*Key, [1])",
+			wantError: "undefined", present: "Alternative", absent: "Choice",
+		},
+		{
+			name: "EarlyTypeMismatch", source: `count = worker.broken(Key, [1])
+count = worker.|Pick(Key, [1])`,
+			wantTypeCheckFailure: true, present: "Pick", absent: "Broken",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, declarations+tt.source+"\n")
+			s := newTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			switch {
+			case tt.wantError != "":
+				_, err := s.requestProject().TypeInfo()
+				require.ErrorContains(t, err, tt.wantError)
+			case tt.wantTypeCheckFailure:
+				_, err := s.requestProject().TypeInfo()
+				require.Error(t, err)
+			default:
+				requireNoDiagnostics(t, s)
+			}
+
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			assert.Contains(t, labels, tt.present)
+			assert.NotContains(t, labels, tt.absent)
+		})
+	}
+}
+
+func TestServerCallMemberCompletionAutoclosure(t *testing.T) {
+	const declarations = `func PickSlice(values []int, key int) int { return key }
+func LazySliceText(__xgo_autoclosure_values func() []int, key int) string { return "" }
+const XGoo_LazySliceFirst = "LazySliceText,PickSlice"
+func Pick(value int) int { return value }
+func PickPair(value int) (int, string) { return value, "" }
+func ClosureText(value func() int) string { return "" }
+func LazyCount(__xgo_autoclosure_value func() int) int { return __xgo_autoclosure_value() }
+const XGoo_LazySecond = "ClosureText,LazyCount"
+func ClosurePair(value func() int) (int, string) { return value(), "" }
+func LazyText(__xgo_autoclosure_value func() int) string { return "" }
+const XGoo_LazyPair = "LazyText,ClosurePair"
+func LazyBool(__xgo_autoclosure_value func() bool) string { return "" }
+const XGoo_AfterClosureMismatch = "LazyBool,Pick"
+func LazyByte[T any](__xgo_autoclosure_values func() []byte, value T) T { return value }
+`
+	for _, tt := range []struct {
+		name, source, wantError string
+		present, absent         string
+	}{
+		{
+			name: "ContextualLiteral", source: "label = f.lazySliceFirst([1], 2)\ncount = f.|PickSlice([1], 2)",
+			present: "pickSlice", absent: "lazySliceFirst",
+		},
+		{
+			name: "LoweringByLaterOverload", source: "label = f.lazySecond(1)\ncount = f.|Pick(1)",
+			present: "pick", absent: "lazySecond",
+		},
+		{
+			name: "MultipleResults", source: "count, label = f.lazyPair(1)\ncount, label = f.|PickPair(1)",
+			present: "lazyPair",
+		},
+		{
+			name: "RejectedLowering", source: "count = f.afterClosureMismatch(1)\ncount = f.|Pick(1)",
+			present: "afterClosureMismatch",
+		},
+		{
+			name: "GenericResult", source: "count = f.LazyByte([1], 2)\ncount = f.|PickSlice([1], 2)",
+			present: "lazyByte",
+		},
+		{
+			name: "UnresolvedOperand", source: "count = f.|LazyByte([1], missing)",
+			wantError: "undefined: missing", present: "lazyByte",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, "import f \"example.com/framework\"\nvar count int\nvar label string\n"+tt.source+"\n")
 			s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
 			t.Cleanup(s.Close)
 			setImportTestFrameworkMethods(t, s, declarations)
@@ -913,11 +1855,161 @@ const XGoo_Item_Alternative = ".Text,.Second"
 			}
 
 			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
-			assert.Contains(t, labels, "alternative")
-			if tt.wantReorder {
-				assert.Contains(t, labels, "reorder")
+			assert.Contains(t, labels, tt.present)
+			if tt.absent != "" {
+				assert.NotContains(t, labels, tt.absent)
+			}
+		})
+	}
+}
+
+func TestServerCallMemberCompletionLambdas(t *testing.T) {
+	const declarations = `func Text(value func(string) string) string { return value("") }
+func Pick(value func(int) int) int { return value(0) }
+const XGoo_TextFirst = "Text,Pick"
+const XGoo_PickFirst = "Pick,Text"
+type TextCallback func(int) string
+func TextFromNumber(value TextCallback) string { return value(0) }
+const XGoo_AfterReturnMismatch = "TextFromNumber,Pick"
+func PickPair(value func(int) (int, int)) (int, string) { return 0, "" }
+const XGoo_PairAfterSingle = "Text,PickPair"
+func CountPair(value func(int) (int, int)) (int, int) { return value(0) }
+const XGoo_CountPairFirst = "CountPair,PickPair"
+const XGoo_PickPairFirst = "PickPair,CountPair"
+func VariadicText(value func(...int) int) string { return "" }
+func SliceCount(value func([]int) int) int { return value(nil) }
+const XGoo_AfterVariadic = "VariadicText,SliceCount"
+func Generic[T any](seed T, value func(T) T) T { return value(seed) }
+func TextWithSeed(seed int, value func(string) string) string { return value("") }
+const XGoo_InferredArrow = "Generic,TextWithSeed"
+func GenericText[T any](seed T, value func(T) T) string { return "" }
+const XGoo_GenericTextFirst = "GenericText,Generic"
+func TextFromCallback[T any](value func(T) T) string { return "" }
+const XGoo_InferredFromLater = "TextFromCallback,Pick"
+func SliceText[T ~byte](values []T, value func(T) T) string { return "" }
+func ByteSliceCount(values []byte, value func(byte) byte) int { return len(values) }
+const XGoo_SliceTextFirst = "SliceText,ByteSliceCount"
+func SpreadCount(seed int, value func(int) int, rest ...int) int { return value(seed) }
+func SpreadText[T any](seed T, value func(T) T, rest ...int) string { return "" }
+func SpreadWithFlag[T any](seed T, value func(T) T, flag bool, rest ...T) string { return "" }
+const XGoo_SpreadTextFirst = "SpreadText,SpreadCount"
+const XGoo_SpreadFlagFirst = "SpreadWithFlag,SpreadCount"
+func RunAction(action func(int)) int { action(0); return 0 }
+func TextAction(action func(int)) string { action(0); return "" }
+const XGoo_Action = "RunAction,TextAction"
+`
+	for _, tt := range []struct {
+		name, source, wantError string
+		present, absent         string
+	}{
+		{
+			name: "OverloadOrder", source: `text = f.textFirst(x => x)
+count = f.pickFirst(x => x)
+count = f.|Pick(x => x)`,
+			present: "pickFirst", absent: "textFirst",
+		},
+		{
+			name: "IncompleteCallee", source: "count = f.|Pic(x => x)",
+			wantError: "undefined: f.Pic", present: "pickFirst", absent: "textFirst",
+		},
+		{
+			name: "RejectedReturn", source: "count = f.afterReturnMismatch(x => x)\ncount = f.|Pick(x => x)",
+			present: "afterReturnMismatch",
+		},
+		{
+			name: "MultipleResults", source: "count, text = f.pairAfterSingle(x => (x, 1))\ncount, text = f.|PickPair(x => (x, 1))",
+			present: "pairAfterSingle",
+		},
+		{
+			name: "VariadicCallback", source: "count = f.afterVariadic(x => 1)\ncount = f.|SliceCount(x => 1)",
+			present: "afterVariadic",
+		},
+		{
+			name: "GenericInference", source: "count = f.inferredArrow(1, x => x)\ncount = f.|Generic(1, x => x)",
+			present: "inferredArrow",
+		},
+		{
+			name: "GenericFirst", source: "text = f.genericTextFirst(1, x => x)\ncount = f.|Generic(1, x => x)",
+			present: "inferredArrow", absent: "genericTextFirst",
+		},
+		{
+			name: "InferenceAfterLaterLowering", source: "text = f.inferredFromLater(x => x)\ncount = f.|Pick(x => x)",
+			present: "pick", absent: "inferredFromLater",
+		},
+		{
+			name: "InferredWithSlice", source: `text = f.sliceTextFirst([]byte{1}, x => x)
+count = f.|ByteSliceCount([]byte{1}, x => x)`,
+			present: "byteSliceCount", absent: "sliceTextFirst",
+		},
+		{
+			name: "InferredWithEllipsis", source: `text = f.spreadTextFirst(1, x => x, []int{1}...)
+count = f.|SpreadCount(1, x => x, []int{1}...)`,
+			present: "spreadCount", absent: "spreadTextFirst",
+		},
+		{
+			name: "EllipsisWithMissingFixedArgument", source: "count = f.|SpreadCount(1, x => x, []int{1}...)",
+			present: "spreadCount", absent: "spreadFlagFirst",
+		},
+		{
+			name: "BlockLambda", source: `text = f.textFirst(x => { return x })
+count = f.pickFirst(x => { return x })
+count = f.|Pick(x => { return x })`,
+			present: "pickFirst", absent: "textFirst",
+		},
+		{
+			name: "GenericBlockLambda", source: `text = f.genericTextFirst(1, x => { return x })
+count = f.inferredArrow(1, x => { return x })
+count = f.|Generic(1, x => { return x })`,
+			present: "inferredArrow", absent: "genericTextFirst",
+		},
+		{
+			name: "BlockWithLocalVariable", source: "count = f.|Pick(x => { value := x; return value })",
+			present: "pick",
+		},
+		{
+			name: "BlockWithCallStatement", source: "count = f.|RunAction(x => { println x })",
+			present: "action",
+		},
+		{
+			name: "InterpolatedReturn", source: `text = f.|Missing(x => "${x}")`,
+			wantError: "undefined: f.Missing", present: "text",
+		},
+		{
+			name: "BlockMultipleResults", source: `count, _ = f.countPairFirst(x => { return x, 1 })
+count, text = f.pickPairFirst(x => { return x, 1 })
+count, text = f.|PickPair(x => { return x, 1 })`,
+			present: "pickPairFirst", absent: "countPairFirst",
+		},
+		{
+			name: "UnresolvedReturn", source: "count = f.|Pick(x => missing)",
+			wantError: "undefined: missing", present: "pickFirst",
+		},
+		{
+			name: "UnresolvedBlockReturn", source: "count = f.|Pick(x => { return missing })",
+			wantError: "undefined: missing", present: "pickFirst",
+		},
+		{
+			name: "ContextualExpression", source: "count = f.|Pick(x => x + x)",
+			present: "pickFirst",
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			const filename = "main.xgo"
+			source, pos := typeDisplayTestSource(t, "import f \"example.com/framework\"\nvar count int\nvar text string\n"+tt.source+"\n")
+			s := newImportTestServer(t, map[string][]byte{filename: []byte(source)})
+			t.Cleanup(s.Close)
+			setImportTestFrameworkMethods(t, s, declarations)
+			if tt.wantError == "" {
+				requireNoDiagnostics(t, s)
 			} else {
-				assert.NotContains(t, labels, "reorder")
+				_, err := s.requestProject().TypeInfo()
+				require.ErrorContains(t, err, tt.wantError)
+			}
+
+			labels := completionItemLabels(completionItemsAt(t, s, filename, pos))
+			assert.Contains(t, labels, tt.present)
+			if tt.absent != "" {
+				assert.NotContains(t, labels, tt.absent)
 			}
 		})
 	}
@@ -967,6 +2059,11 @@ func use(int) {}
 			want: []string{"Pair", "Variadic"},
 		},
 		{name: "ExpandedSlice", call: "use(options.|variadic([]int{1}...))", want: []string{"Variadic"}},
+		{name: "TupleEllipsis", call: "use(options.|pair((1, 2 ...)))", want: []string{"Pair", "Optional", "Variadic"}},
+		{
+			name: "MethodExpressionTupleEllipsis", call: "use(Options.|Pair((options, 1, 2 ...)))",
+			want: []string{"Pair", "Optional", "Variadic"},
+		},
 		{name: "EmptyArgumentList", call: "use(options.|count())", want: []string{"Count", "Integer", "Byte", "Float", "Text", "Pair", "Optional", "Variadic"}},
 		{
 			name:      "UnknownArgument",

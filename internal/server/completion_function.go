@@ -7,6 +7,7 @@ import (
 
 	"github.com/goplus/gogen"
 	"github.com/goplus/xgo/ast"
+	"github.com/goplus/xgolsw/internal/gogenutil"
 	"github.com/goplus/xgolsw/xgo/types"
 	"github.com/goplus/xgolsw/xgo/xgoutil"
 )
@@ -203,13 +204,13 @@ func (ctx *completionContext) indexedCallableType(resolver *autoPropertyResolver
 		return typ
 	}
 	// Tuple lowering runs before the compiler can infer the remaining types.
-	args, ellipsis := xgoutil.CallExprArgs(ctx.typeInfo, call, nil)
+	args, _ := xgoutil.CallExprArgs(ctx.typeInfo, call, nil)
 	operandCount := len(args)
 	if len(call.Kwargs) != 0 {
 		operandCount++
 	}
 	var flags gogen.InstrFlags
-	if ellipsis {
+	if call.Ellipsis.IsValid() {
 		if !sig.Variadic() || operandCount != sig.Params().Len() {
 			return typ
 		}
@@ -241,7 +242,7 @@ func (ctx *completionContext) indexedCallableType(resolver *autoPropertyResolver
 		operands = append(operands, &gogen.Element{Val: placeholder, Type: mapType})
 	}
 	fn := &gogen.Element{Val: placeholder, Type: sig}
-	inferred, err := gogen.InferFunc(cb.Pkg(), fn, sig, typeArgs, operands, flags)
+	inferred, err := gogenutil.InferFunc(cb.Pkg(), fn, sig, typeArgs, operands, flags)
 	if err != nil {
 		return typ
 	}

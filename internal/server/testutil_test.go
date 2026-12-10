@@ -4,10 +4,13 @@ import (
 	"fmt"
 	gotypes "go/types"
 	"io/fs"
+	"runtime"
 	"testing"
 
 	"github.com/goplus/mod/modload"
 	"github.com/goplus/mod/xgomod"
+	"github.com/goplus/xgolsw/internal"
+	"github.com/goplus/xgolsw/internal/pkgdata"
 	"github.com/goplus/xgolsw/internal/testframework"
 	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/goplus/xgolsw/xgo"
@@ -22,6 +25,24 @@ func (f testImporterFunc) Import(pkgPath string) (*gotypes.Package, error) {
 }
 
 type testServerFactory func(testing.TB, map[string][]byte) *Server
+
+func testPackageImporter(t testing.TB, base gotypes.Importer) gotypes.Importer {
+	t.Helper()
+
+	if runtime.GOOS != "js" {
+		return base
+	}
+	// WebAssembly cannot run go list to load export data.
+	data, err := pkgdata.NewWithEmbedded(nil)
+	require.NoError(t, err)
+	embedded := internal.NewImporter(data.OpenExport)
+	return testImporterFunc(func(path string) (*gotypes.Package, error) {
+		if path == testframework.PkgPath || testframework.IsSpxPath(path) {
+			return base.Import(path)
+		}
+		return embedded.Import(path)
+	})
+}
 
 func requireNoDiagnostics(t testing.TB, s *Server) {
 	t.Helper()
@@ -39,7 +60,7 @@ func newTestServer(t testing.TB, files map[string][]byte) *Server {
 	proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
 	proj.PkgPath = "main"
 	proj.SetModule(newTestModule(t, testframework.NewBaseModule(t).Module))
-	proj.Importer = testframework.NewBaseImporter(t, proj.Fset)
+	proj.Importer = testPackageImporter(t, testframework.NewBaseImporter(t, proj.Fset))
 	return New(proj, newMockReplier(), fileMapGetter(files), &MockScheduler{},
 		func() ([]string, error) { return nil, nil },
 		func(pkgPath string) (*pkgdoc.PkgDoc, error) {
@@ -78,7 +99,7 @@ func newFrameworkTestServerWithModule(t testing.TB, files map[string][]byte, mod
 	proj := xgo.NewProject(nil, newFileMap(files), xgo.FeatAll)
 	proj.PkgPath = "main"
 	proj.SetModule(newTestModule(t, mod.Module))
-	proj.Importer = testframework.NewImporter(t, proj.Fset)
+	proj.Importer = testPackageImporter(t, testframework.NewImporter(t, proj.Fset))
 	listPkgs := func() ([]string, error) { return []string{testframework.PkgPath}, nil }
 	frameworkDoc := testframework.NewPkgDoc(t)
 	lookupPkgDoc := func(pkgPath string) (*pkgdoc.PkgDoc, error) {
