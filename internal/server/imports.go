@@ -134,6 +134,17 @@ func importPackageName(info *types.Info, spec *ast.ImportSpec) *gotypes.PkgName 
 	return name
 }
 
+// compilerImportPath returns the recorded path of a resolved or failed import.
+func compilerImportPath(info *types.Info, spec *ast.ImportSpec) string {
+	if info == nil {
+		return ""
+	}
+	if name := importPackageName(info, spec); name != nil {
+		return name.Imported().Path()
+	}
+	return info.FailedImportPaths[spec.Pos()]
+}
+
 // importsForFile returns imports from the same snapshot as file. Files without
 // syntax or type information have no resolved imports.
 func importsForFile(proj *xgo.Project, file *ast.File) *fileImports {

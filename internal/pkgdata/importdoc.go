@@ -10,13 +10,18 @@ import (
 	"sync"
 
 	"github.com/goplus/xgo/token"
+	"github.com/goplus/xgolsw/pkgdoc"
 	"golang.org/x/tools/go/gcexportdata"
 )
 
-// importDoc holds the declared name and documentation for an import candidate.
-type importDoc struct {
-	name   string
-	detail string
+// packageDocumentation holds verified package metadata or its read error.
+type packageDocumentation struct {
+	name string
+	doc  *pkgdoc.PkgDoc
+	err  error
+
+	// needsExportName indicates that callers needing the package name must read it from the export.
+	needsExportName bool
 }
 
 // ImportDocumentation returns the name and documentation for an import candidate.
@@ -25,40 +30,47 @@ type importDoc struct {
 func (d *Data) ImportDocumentation(pkgPath string) (name, detail string) {
 	cached, ok := d.importDocCache.Load(pkgPath)
 	if !ok {
-		load := sync.OnceValue(func() importDoc {
-			return d.readImportDoc(pkgPath)
+		load := sync.OnceValue(func() packageDocumentation {
+			info := d.loadPackageDocumentation(pkgPath)
+			if info.err != nil || info.needsExportName {
+				return packageDocumentation{name: d.readExportName(pkgPath), doc: info.doc}
+			}
+			return info
 		})
 		cached, _ = d.importDocCache.LoadOrStore(pkgPath, load)
 	}
-	doc := cached.(func() importDoc)()
-	return doc.name, doc.detail
+	info := cached.(func() packageDocumentation)()
+	if info.doc != nil {
+		detail = info.doc.Doc
+	}
+	return info.name, detail
 }
 
-// readImportDoc combines the selected export's name with matching documentation.
-func (d *Data) readImportDoc(pkgPath string) importDoc {
-	doc, _ := d.GetPkgDoc(pkgPath)
-	if doc == nil || doc.Path != "" && doc.Path != pkgPath {
-		return importDoc{name: d.readExportName(pkgPath)}
+// validatePackageDocumentation pairs documentation with the selected export.
+func (d *Data) validatePackageDocumentation(pkgPath string, doc *pkgdoc.PkgDoc, customDoc bool) packageDocumentation {
+	if doc.Path != "" && doc.Path != pkgPath {
+		return packageDocumentation{needsExportName: true}
 	}
 	if doc.Name == "_" || !token.IsIdentifier(doc.Name) {
-		return importDoc{name: d.readExportName(pkgPath), detail: doc.Doc}
+		return packageDocumentation{doc: doc, needsExportName: true}
 	}
-
-	var customExport, customDoc bool
-	if d.custom != nil {
-		customExport = archiveFile(d.custom, pkgPath+pkgExportSuffix) != nil
-		customDoc = archiveFile(d.custom, pkgPath+pkgDocSuffix) != nil
-	}
+	exportPath := pkgPath + pkgExportSuffix
+	customExport := d.custom != nil && archiveFile(d.custom, exportPath) != nil
 	// The embedded exports and their documentation are generated together.
 	if d.embeddedBase && !customExport && !customDoc {
-		return importDoc{name: doc.Name, detail: doc.Doc}
+		return packageDocumentation{name: doc.Name, doc: doc}
 	}
 
 	name := d.readExportName(pkgPath)
-	if name == doc.Name || name == "" && customExport == customDoc {
-		return importDoc{name: doc.Name, detail: doc.Doc}
+	if name == doc.Name {
+		return packageDocumentation{name: name, doc: doc}
 	}
-	return importDoc{name: name}
+	// A missing name can still accompany documentation from the same archive
+	// or a documentation-only entry.
+	if name == "" && (customExport == customDoc || !customExport && archiveFile(d.base, exportPath) == nil) {
+		return packageDocumentation{name: doc.Name, doc: doc}
+	}
+	return packageDocumentation{name: name}
 }
 
 // readExportName reads the declared name from the selected export.

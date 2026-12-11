@@ -385,10 +385,8 @@ func (r *definitionContext) importDocumentationAtPosition(typeInfo *types.Info, 
 			continue
 		}
 
-		path := typeInfo.FailedImportPaths[imp.Pos()]
-		if name := importPackageName(typeInfo, imp); name != nil {
-			path = name.Imported().Path()
-		} else if path == "" {
+		path := compilerImportPath(typeInfo, imp)
+		if path == "" {
 			// The checker may not have reached this import.
 			var err error
 			path, err = strconv.Unquote(imp.Path.Value)

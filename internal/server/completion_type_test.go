@@ -137,11 +137,16 @@ func TestServerTextDocumentCompletionLineEndings(t *testing.T) {
 			})
 
 			t.Run("ImportGroup", func(t *testing.T) {
-				source, pos := typeDisplayTestSource(t, "import ("+ending.value+"\"example.com/s|upport/v2\""+ending.value+")\n")
-				s := newImportTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
+				source, pos := typeDisplayTestSource(t, "import ("+ending.value+"\"example.com/s|up\""+ending.value+")\n")
+				s := newTestServer(t, map[string][]byte{"main.xgo": []byte(source)})
 				t.Cleanup(s.Close)
-				ctx := newCompletionTestContext(t, s, "main.xgo", pos)
-				assert.True(t, ctx.isInImportStringLit())
+				s.listPkgs = func() ([]string, error) { return []string{importTestPkgPath}, nil }
+				item := completionItemByLabel(completionItemsAt(t, s, "main.xgo", pos), importTestPkgPath)
+				require.NotNil(t, item)
+				require.NotNil(t, item.TextEdit)
+				edit := requireValueAs[TextEdit](t, item.TextEdit.Value)
+				assert.Equal(t, "import ("+ending.value+"\""+importTestPkgPath+"\""+ending.value+")\n",
+					applyCompletionTestEdits(t, source, pos, []TextEdit{edit}))
 			})
 		})
 	}

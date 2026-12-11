@@ -49,17 +49,6 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 	if !pos.IsValid() {
 		return CompletionList{}, "", nil
 	}
-	typeInfo, _ := expressionTypeInfo(proj)
-	if typeInfo == nil {
-		return CompletionList{}, "", nil
-	}
-
-	sourcePos := pos
-	pos = completionASTPosition(proj, astFile, pos)
-	innermostScope := xgoutil.InnermostScopeAt(proj.Fset, typeInfo, astPkg, pos)
-	if innermostScope == nil {
-		return CompletionList{}, "", nil
-	}
 	clientCapabilities, hasClientCapabilities := s.completionClientCapabilities()
 	documentationKind := Markdown
 	if hasClientCapabilities {
@@ -69,17 +58,9 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 	if allowDeferredDocumentation && supportsCompletionDocumentationResolve(clientCapabilities) {
 		deferredKind = documentationKind
 	}
-	enums, err := enumInfoForProject(proj)
-	if err != nil {
-		return CompletionList{}, "", err
-	}
-	display := newTypeDisplay(proj, astFile, pos)
-	display.typeStrings = make(map[gotypes.Type]string)
 	ctx := &completionContext{
 		definitionContext: definitionContext{
 			proj:         proj,
-			typeDisplay:  display,
-			enumInfo:     enums,
 			lookupPkgDoc: s.lookupPkgDoc,
 		},
 		itemSet:                newCompletionItemSet(documentationKind),
@@ -87,19 +68,36 @@ func (s *Server) collectCompletion(params *CompletionParams, allowDeferredDocume
 		lookupImportDoc:        s.lookupImportDoc,
 		supportedDirectImports: s.supportedDirectImports,
 		builtinMethods:         s.builtinMethods,
-		typeInfo:               typeInfo,
 		filename:               filename,
 		astFile:                astFile,
-		astFileScope:           typeInfo.Scopes[astFile],
 		tokenFile:              xgoutil.NodeTokenFile(proj.Fset, astFile),
 		pos:                    pos,
-		sourcePos:              sourcePos,
-		innermostScope:         innermostScope,
+		sourcePos:              pos,
 	}
 	ctx.itemSet.deferDocumentation = deferredKind != ""
-	ctx.itemSet.typeInfo = typeInfo
-	ctx.itemSet.notRecommended = newNotRecommendedDeclarations(proj, s.lookupPkgDoc).hasDefinition
-	ctx.analyze()
+	if !ctx.analyzeParsedImportPath() {
+		typeInfo, _ := expressionTypeInfo(proj)
+		if typeInfo == nil {
+			return CompletionList{}, "", nil
+		}
+		ctx.pos = completionASTPosition(proj, astFile, pos)
+		ctx.innermostScope = xgoutil.InnermostScopeAt(proj.Fset, typeInfo, astPkg, ctx.pos)
+		if ctx.innermostScope == nil {
+			return CompletionList{}, "", nil
+		}
+		enums, err := enumInfoForProject(proj)
+		if err != nil {
+			return CompletionList{}, "", err
+		}
+		ctx.enumInfo = enums
+		ctx.typeDisplay = newTypeDisplay(proj, astFile, ctx.pos)
+		ctx.typeDisplay.typeStrings = make(map[gotypes.Type]string)
+		ctx.typeInfo = typeInfo
+		ctx.astFileScope = typeInfo.Scopes[astFile]
+		ctx.itemSet.typeInfo = typeInfo
+		ctx.itemSet.notRecommended = newNotRecommendedDeclarations(proj, s.lookupPkgDoc).hasDefinition
+		ctx.analyze()
+	}
 	if err := ctx.collect(); err != nil {
 		return CompletionList{}, "", fmt.Errorf("failed to collect completion items: %w", err)
 	}
@@ -164,6 +162,9 @@ type completionContext struct {
 
 	kind completionKind
 
+	importPathRange        Range
+	importPathClosingQuote string
+
 	enclosingNode      ast.Node
 	enclosingCallExpr  *ast.CallExpr
 	calleeCall         *ast.CallExpr
@@ -210,7 +211,9 @@ func (ctx *completionContext) analyze() {
 	for i, node := range slices.Backward(path) {
 		switch node := node.(type) {
 		case *ast.ImportSpec:
-			ctx.kind = completionKindImport
+			ctx.kind = completionKindDisabled
+			ctx.analyzeImportPath(node.Path)
+			return
 		case *ast.SelectorExpr:
 			if node.Sel == nil || node.X.End() < ctx.pos && ctx.pos <= node.Sel.End() {
 				ctx.kind = completionKindDot
@@ -368,9 +371,8 @@ func (ctx *completionContext) analyze() {
 		switch {
 		case ctx.isInComment():
 			ctx.kind = completionKindComment
-		case ctx.isInImportStringLit():
-			ctx.kind = completionKindImport
-			ctx.inStringLit = true
+		case ctx.analyzeRecoveredImportPath():
+			return
 		case ctx.isLineStart(), ctx.isInIdentifier():
 			if !ctx.isAfterNumberLiteral() {
 				ctx.kind = completionKindGeneral
@@ -626,46 +628,6 @@ func (ctx *completionContext) isInComment() bool {
 		if comment.Pos() <= ctx.pos && ctx.pos <= comment.End() {
 			return true
 		}
-	}
-	return false
-}
-
-// isInImportStringLit reports whether the position of the current completion
-// context is inside an import string literal.
-func (ctx *completionContext) isInImportStringLit() bool {
-	var s scanner.Scanner
-	s.Init(ctx.tokenFile, ctx.astFile.Code, nil, 0)
-
-	var (
-		lastPos       token.Pos
-		lastTok       token.Token
-		inImportGroup bool
-	)
-	for {
-		pos, tok, lit := s.Scan()
-		if tok == token.EOF {
-			break
-		}
-
-		// Track if we're inside an import group.
-		if lastTok == token.IMPORT && tok == token.LPAREN {
-			inImportGroup = true
-		} else if tok == token.RPAREN {
-			inImportGroup = false
-		}
-
-		// Check if we found `import` followed by `"` or we're in an import group.
-		if (lastTok == token.IMPORT || inImportGroup) &&
-			(tok == token.STRING || tok == token.ILLEGAL) {
-			// Check if position is after `import` keyword or within an import
-			// group, and inside a string literal (complete or incomplete).
-			if lastPos <= ctx.pos && ctx.pos <= pos+token.Pos(len(lit)) {
-				return true
-			}
-		}
-
-		lastPos = pos
-		lastTok = tok
 	}
 	return false
 }
@@ -1115,6 +1077,21 @@ func (ctx *completionContext) collectImport() error {
 			CompletionItemInsertTextFormat: PlainTextTextFormat,
 		})
 	}
+	filter := ctx.importPathFilterPrefix()
+	edits := make([]Or_CompletionItem_textEdit, len(ctx.itemSet.items))
+	for i := range ctx.itemSet.items {
+		item := &ctx.itemSet.items[i]
+		edits[i].Value = TextEdit{
+			Range:   ctx.importPathRange,
+			NewText: item.InsertText + ctx.importPathClosingQuote,
+		}
+		item.TextEdit = &edits[i]
+		if filter.source != "" {
+			item.FilterText = filter.textForPath(item.InsertText)
+		}
+	}
+	// Typing inside a closed import literal can also move the edit range.
+	ctx.isIncomplete = len(ctx.itemSet.items) > 0
 	return nil
 }
 

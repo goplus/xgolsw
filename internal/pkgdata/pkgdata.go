@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -125,6 +126,16 @@ func listPkgs(zr *zip.Reader) []string {
 	return pkgs
 }
 
+// hasExport reports whether the package has export data in either archive.
+func (d *Data) hasExport(pkgPath string) bool {
+	if d.custom == nil {
+		return slices.Contains(d.pkgs, pkgPath)
+	}
+	// Merging archives sorts the package paths.
+	_, ok := slices.BinarySearch(d.pkgs, pkgPath)
+	return ok
+}
+
 // OpenExport opens a package export file.
 func (d *Data) OpenExport(pkgPath string) (io.ReadCloser, error) {
 	if d.custom != nil {
@@ -157,44 +168,83 @@ func archiveFile(zr *zip.Reader, name string) *zip.File {
 	return nil
 }
 
-// GetPkgDoc gets the documentation for a package.
-func (d *Data) GetPkgDoc(pkgPath string) (pkgDoc *pkgdoc.PkgDoc, err error) {
-	if pkgDocIface, ok := d.pkgDocCache.Load(pkgPath); ok {
-		return pkgDocIface.(*pkgdoc.PkgDoc), nil
+// GetPkgDoc returns documentation for the selected package. It rejects a nonempty
+// path that differs from pkgPath or a usable name that conflicts with the selected
+// export. An omitted or invalid documentation name is allowed.
+//
+// An absent or mismatched entry returns an error matching [fs.ErrNotExist].
+func (d *Data) GetPkgDoc(pkgPath string) (*pkgdoc.PkgDoc, error) {
+	info := d.loadPackageDocumentation(pkgPath)
+	if info.err == nil && info.doc == nil {
+		return nil, fs.ErrNotExist
 	}
-	defer func() {
-		if err == nil {
-			d.pkgDocCache.Store(pkgPath, pkgDoc)
-		}
-	}()
-
-	if d.custom != nil {
-		pkgDoc, err = getPkgDoc(d.custom, pkgPath)
-		if err == nil {
-			return pkgDoc, nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return nil, fmt.Errorf("failed to get custom package doc: %w", err)
-		}
-	}
-	return getPkgDoc(d.base, pkgPath)
+	return info.doc, info.err
 }
 
-// getPkgDoc gets the documentation for a package from the parsed archive.
-func getPkgDoc(zr *zip.Reader, pkgPath string) (*pkgdoc.PkgDoc, error) {
-	file := archiveFile(zr, pkgPath+pkgDocSuffix)
-	if file == nil {
-		return nil, fmt.Errorf("failed to find doc file for package %q: %w", pkgPath, fs.ErrNotExist)
+// loadPackageDocumentation reads and validates the selected archive entry,
+// caching its result or read error for the lifetime of Data.
+func (d *Data) loadPackageDocumentation(pkgPath string) packageDocumentation {
+	if cached, ok := d.pkgDocCache.Load(pkgPath); ok {
+		return cached.(func() packageDocumentation)()
 	}
+
+	entryName := pkgPath + pkgDocSuffix
+	var file *zip.File
+	if d.custom != nil {
+		file = archiveFile(d.custom, entryName)
+	}
+	customDoc := file != nil
+	if !customDoc {
+		file = archiveFile(d.base, entryName)
+	}
+	if file == nil {
+		info := packageDocumentation{err: fmt.Errorf("failed to find doc file for package %q: %w", pkgPath, fs.ErrNotExist)}
+		// Keep the cache of missing docs bounded by the archive's exported packages.
+		if d.hasExport(pkgPath) {
+			d.pkgDocCache.LoadOrStore(pkgPath, func() packageDocumentation { return info })
+		}
+		return info
+	}
+
+	load := sync.OnceValue(func() packageDocumentation {
+		doc, err := readPkgDoc(file, pkgPath)
+		if err != nil {
+			if customDoc {
+				err = fmt.Errorf("failed to get custom package doc: %w", err)
+			}
+			return packageDocumentation{err: err}
+		}
+		return d.validatePackageDocumentation(pkgPath, doc, customDoc)
+	})
+	cached, _ := d.pkgDocCache.LoadOrStore(pkgPath, load)
+	return cached.(func() packageDocumentation)()
+}
+
+// readPkgDoc decodes the documentation from the selected archive entry.
+func readPkgDoc(file *zip.File, pkgPath string) (*pkgdoc.PkgDoc, error) {
 	rc, err := file.Open()
 	if err != nil {
 		return nil, fmt.Errorf("failed to open doc file for package %q: %w", pkgPath, err)
 	}
 	defer rc.Close()
 
-	var pkgDoc pkgdoc.PkgDoc
-	if err := json.NewDecoder(rc).Decode(&pkgDoc); err != nil {
+	var pkgDoc *pkgdoc.PkgDoc
+	decoder := json.NewDecoder(rc)
+	if err := decoder.Decode(&pkgDoc); err != nil {
 		return nil, fmt.Errorf("failed to decode doc for package %q: %w", pkgPath, err)
 	}
-	return &pkgDoc, nil
+	if pkgDoc == nil {
+		return nil, fmt.Errorf("null doc for package %q", pkgPath)
+	}
+	// Reaching EOF also checks the ZIP entry's checksum.
+	switch _, err := decoder.Token(); err {
+	case io.EOF:
+		// A null type entry carries no documentation.
+		maps.DeleteFunc(pkgDoc.Types, func(_ string, doc *pkgdoc.TypeDoc) bool { return doc == nil })
+		return pkgDoc, nil
+	case nil:
+		return nil, fmt.Errorf("unexpected data after doc for package %q", pkgPath)
+	default:
+		return nil, fmt.Errorf("failed to read doc file for package %q: %w", pkgPath, err)
+	}
 }
