@@ -5,6 +5,8 @@ import (
 	gotypes "go/types"
 	"testing"
 
+	"github.com/goplus/mod/modfile"
+	"github.com/goplus/xgolsw/pkgdoc"
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
 )
@@ -107,6 +109,42 @@ func TestServerImportPolicyUsesCanonicalPath(t *testing.T) {
 			Message:  `import "xgo/example" is not supported in this environment`,
 		})
 	}
+}
+
+func TestServerImportPolicyAfterFrameworkImportFailure(t *testing.T) {
+	const filename = "main_fixture.gox"
+	const path = importTestPkgPath
+	const missingPath = "example.com/missing"
+	const doc = "Package support exposes the shared API."
+	source := "import _ \"" + path + "\"\n"
+	s := newImportTestServer(t, map[string][]byte{filename: []byte(source)}, &modfile.Import{Path: missingPath})
+	t.Cleanup(s.Close)
+	s.supportedDirectImports = []string{}
+	lookup := s.lookupPkgDoc
+	s.lookupPkgDoc = func(pkgPath string) (*pkgdoc.PkgDoc, error) {
+		if pkgPath == path {
+			return &pkgdoc.PkgDoc{Doc: doc}, nil
+		}
+		return lookup(pkgPath)
+	}
+
+	proj := s.requestProject()
+	_, err := proj.TypeInfo()
+	require.ErrorContains(t, err, missingPath)
+	uri := s.toDocumentURI(filename)
+	report, err := s.diagnosticsAt(proj)
+	require.NoError(t, err)
+	assert.Contains(t, report.diagnostics[uri], Diagnostic{
+		Severity: SeverityError,
+		Message:  "import \"" + path + "\" is not supported in this environment",
+		Range:    Range{Start: Position{Character: 9}, End: Position{Character: uint32(9 + len(path) + 2)}},
+	})
+	hover, err := s.textDocumentHover(&HoverParams{TextDocumentPositionParams: TextDocumentPositionParams{
+		TextDocument: TextDocumentIdentifier{URI: uri}, Position: Position{Character: 15},
+	}})
+	require.NoError(t, err)
+	require.NotNil(t, hover)
+	assert.Equal(t, doc, hover.Contents.Value)
 }
 
 func TestServerImportPolicySkipsEmptyImportPath(t *testing.T) {

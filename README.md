@@ -135,7 +135,8 @@ annotations from raw comments in the Go files selected for the build. For a reco
 declaration. Use the `XGoo_` constant for an overload group or the `XGos_` declaration for a static member. See
 [XGo symbol encodings](https://github.com/goplus/xgo/blob/9f42dc555d3c9e597cb3e3e8a518eda19a32f5cb/doc/tooling-conventions.md#go-symbol-encodings).
 A directive present only in a dependency's XGo source is outside this collection. Existing package data without
-annotations keeps its current behavior.
+annotations keeps its current behavior. If a `.pkgdoc` specifies a different import path or a package name that
+conflicts with the selected export, the server discards both its documentation and directive metadata.
 
 ## Predefined commands
 

@@ -150,13 +150,9 @@ func (s *Server) collectUnsupportedImportDiagnostics(proj *xgo.Project, info *ty
 		if err != nil || sourcePath == "" {
 			continue
 		}
-		path := sourcePath
-		if info != nil {
-			if name := importPackageName(info, spec); name != nil {
-				path = name.Imported().Path()
-			} else if failedPath := info.FailedImportPaths[spec.Pos()]; failedPath != "" {
-				path = failedPath
-			}
+		path := compilerImportPath(info, spec)
+		if path == "" {
+			path = sourcePath
 		}
 		if slices.Contains(s.supportedDirectImports, path) {
 			continue

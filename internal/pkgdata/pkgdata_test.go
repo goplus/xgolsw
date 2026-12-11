@@ -3,6 +3,7 @@ package pkgdata
 import (
 	"archive/zip"
 	"bytes"
+	"compress/flate"
 	"encoding/json"
 	gotypes "go/types"
 	"io"
@@ -10,6 +11,7 @@ import (
 	"maps"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/goplus/xgo/token"
@@ -194,6 +196,16 @@ func TestDataGetPkgDoc(t *testing.T) {
 		{name: "Embedded", want: embeddedDoc},
 		{name: "CustomOverridesEmbedded", custom: newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(customDoc)}), want: customDoc},
 		{name: "MissingCustomFallsBack", custom: newPkgDataZip(t, map[string]string{"example.com/other.pkgdoc": "{}"}), want: embeddedDoc},
+		{
+			name: "NullTypeDocumentation",
+			custom: newPkgDataZip(t, map[string]string{
+				pkgPath + ".pkgdoc": `{"Name":"sample","Types":{"Missing":null,"Value":{"Doc":"Value holds a number."}}}`,
+			}),
+			want: &pkgdoc.PkgDoc{
+				Name:  "sample",
+				Types: map[string]*pkgdoc.TypeDoc{"Value": {Doc: "Value holds a number."}},
+			},
+		},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			pkgData, err := newData(newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(embeddedDoc)}), tt.custom)
@@ -229,6 +241,25 @@ func TestDataGetPkgDoc(t *testing.T) {
 			custom:   newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": "{"}), wantErr: io.ErrUnexpectedEOF, message: "failed to decode doc",
 		},
 		{
+			name:     "InvalidChecksumDoesNotFallBack",
+			embedded: newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(embeddedDoc)}),
+			custom:   invalidChecksumZip(t, pkgPath+".pkgdoc", encodeDoc(customDoc)),
+			wantErr:  zip.ErrChecksum,
+			message:  "failed to read doc file",
+		},
+		{
+			name:     "MultipleDocsDoNotFallBack",
+			embedded: newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(embeddedDoc)}),
+			custom:   newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(customDoc) + "\n" + encodeDoc(embeddedDoc)}),
+			message:  "unexpected data after doc",
+		},
+		{
+			name:     "NullDocDoesNotFallBack",
+			embedded: newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(embeddedDoc)}),
+			custom:   newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": "null"}),
+			message:  "null doc",
+		},
+		{
 			name:     "UnsupportedCompressionDoesNotFallBack",
 			embedded: newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": encodeDoc(embeddedDoc)}),
 			custom:   unsupportedCompressionZip(t, pkgPath+".pkgdoc"), wantErr: zip.ErrAlgorithm, message: "failed to open doc file",
@@ -237,13 +268,16 @@ func TestDataGetPkgDoc(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			pkgData, err := newData(tt.embedded, tt.custom)
 			require.NoError(t, err)
-			doc, err := pkgData.GetPkgDoc(pkgPath)
-			require.ErrorIs(t, err, tt.wantErr)
-			assert.ErrorContains(t, err, tt.message)
-			assert.Nil(t, doc)
-			doc, err = pkgData.GetPkgDoc(pkgPath)
-			require.ErrorIs(t, err, tt.wantErr, "failed lookups must not be cached as successful results")
-			assert.Nil(t, doc)
+			for range 2 {
+				doc, err := pkgData.GetPkgDoc(pkgPath)
+				assert.ErrorContains(t, err, tt.message)
+				if tt.wantErr != nil {
+					assert.ErrorIs(t, err, tt.wantErr)
+				}
+				assert.Nil(t, doc)
+			}
+			_, cached := pkgData.pkgDocCache.Load(pkgPath)
+			assert.Equal(t, tt.wantErr != fs.ErrNotExist, cached)
 		})
 	}
 }
@@ -338,12 +372,58 @@ func TestDataImportDocumentation(t *testing.T) {
 			data, err := newData(embedded, custom)
 			require.NoError(t, err)
 			for range 2 {
+				doc, err := data.GetPkgDoc(pkgPath)
+				if tt.wantDoc == "" {
+					require.ErrorIs(t, err, fs.ErrNotExist)
+					assert.Nil(t, doc)
+				} else {
+					require.NoError(t, err)
+					require.NotNil(t, doc)
+					assert.Equal(t, tt.wantDoc, doc.Doc)
+				}
 				name, detail := data.ImportDocumentation(pkgPath)
 				assert.Equal(t, tt.wantName, name)
 				assert.Equal(t, tt.wantDoc, detail)
 			}
 		})
 	}
+
+	t.Run("ExportNameOnDemand", func(t *testing.T) {
+		data, err := newData(embedded, newPkgDataZip(t, map[string]string{
+			docFile: `{"Doc":"Custom synopsis."}`,
+		}))
+		require.NoError(t, err)
+		var exportReads int
+		data.base.RegisterDecompressor(zip.Deflate, func(reader io.Reader) io.ReadCloser {
+			exportReads++
+			return flate.NewReader(reader)
+		})
+		doc, err := data.GetPkgDoc(pkgPath)
+		require.NoError(t, err)
+		require.NotNil(t, doc)
+		assert.Equal(t, "Custom synopsis.", doc.Doc)
+		assert.Zero(t, exportReads)
+		for range 2 {
+			name, detail := data.ImportDocumentation(pkgPath)
+			assert.Equal(t, "versioned", name)
+			assert.Equal(t, "Custom synopsis.", detail)
+			assert.Equal(t, 1, exportReads)
+		}
+	})
+
+	t.Run("WithoutDocumentation", func(t *testing.T) {
+		data, err := New(newPkgDataZip(t, map[string]string{exportFile: versioned}))
+		require.NoError(t, err)
+		doc, err := data.GetPkgDoc(pkgPath)
+		assert.ErrorIs(t, err, fs.ErrNotExist)
+		assert.Nil(t, doc)
+		_, cached := data.pkgDocCache.Load(pkgPath)
+		assert.True(t, cached)
+
+		name, detail := data.ImportDocumentation(pkgPath)
+		assert.Equal(t, "versioned", name)
+		assert.Empty(t, detail)
+	})
 }
 
 func TestDataReadExportName(t *testing.T) {
@@ -372,21 +452,7 @@ func TestDataReadExportName(t *testing.T) {
 	}
 
 	t.Run("BadChecksum", func(t *testing.T) {
-		var buf bytes.Buffer
-		zw := zip.NewWriter(&buf)
-		w, err := zw.CreateRaw(&zip.FileHeader{
-			Name:               exportFile,
-			Method:             zip.Store,
-			CRC32:              1,
-			CompressedSize64:   uint64(len(indexed)),
-			UncompressedSize64: uint64(len(indexed)),
-		})
-		require.NoError(t, err)
-		_, err = io.WriteString(w, indexed)
-		require.NoError(t, err)
-		require.NoError(t, zw.Close())
-
-		data, err := New(buf.Bytes())
+		data, err := New(invalidChecksumZip(t, exportFile, indexed))
 		require.NoError(t, err)
 		assert.Empty(t, data.readExportName(pkgPath))
 	})
@@ -457,6 +523,25 @@ func unsupportedCompressionZip(t *testing.T, name string) []byte {
 	return buf.Bytes()
 }
 
+func invalidChecksumZip(t *testing.T, name, content string) []byte {
+	t.Helper()
+
+	var buf bytes.Buffer
+	zw := zip.NewWriter(&buf)
+	w, err := zw.CreateRaw(&zip.FileHeader{
+		Name:               name,
+		Method:             zip.Store,
+		CRC32:              1,
+		CompressedSize64:   uint64(len(content)),
+		UncompressedSize64: uint64(len(content)),
+	})
+	require.NoError(t, err)
+	_, err = io.WriteString(w, content)
+	require.NoError(t, err)
+	require.NoError(t, zw.Close())
+	return buf.Bytes()
+}
+
 func TestNew(t *testing.T) {
 	const pkgPath = "example.com/sample"
 	var instances []*Data
@@ -514,11 +599,16 @@ func TestNewWithEmbedded(t *testing.T) {
 
 func TestDataConcurrentAccess(t *testing.T) {
 	const pkgPath = "example.com/sample"
-	data, err := New(newPkgDataZip(t, map[string]string{
-		pkgPath + ".pkgexport": "export",
-		pkgPath + ".pkgdoc":    `{"Doc":"documentation"}`,
-	}))
+	data, err := newData(
+		newPkgDataZip(t, map[string]string{pkgPath + ".pkgexport": "export"}),
+		newPkgDataZip(t, map[string]string{pkgPath + ".pkgdoc": `{"Doc":"documentation"}`}),
+	)
 	require.NoError(t, err)
+	var docReads atomic.Int32
+	data.custom.RegisterDecompressor(zip.Deflate, func(reader io.Reader) io.ReadCloser {
+		docReads.Add(1)
+		return flate.NewReader(reader)
+	})
 	var wg sync.WaitGroup
 	for range 4 {
 		wg.Go(func() {
@@ -547,4 +637,5 @@ func TestDataConcurrentAccess(t *testing.T) {
 		})
 	}
 	wg.Wait()
+	assert.Equal(t, int32(1), docReads.Load())
 }

@@ -1052,6 +1052,9 @@ func completionItemsAt(t *testing.T, s *Server, filename string, position Positi
 		TextDocument: TextDocumentIdentifier{URI: s.toDocumentURI(filename)}, Position: position,
 	}})
 	require.NoError(t, err)
+	if list, ok := result.(CompletionList); ok {
+		return list.Items
+	}
 	items := requireValueAs[[]CompletionItem](t, result)
 	require.NotNil(t, items)
 	return items
